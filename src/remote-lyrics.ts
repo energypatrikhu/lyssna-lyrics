@@ -24,7 +24,7 @@ export async function readLrcLib(track: Track, duration: number, signal: AbortSi
   url.searchParams.set("track_name", track.title);
   url.searchParams.set("artist_name", track.artist);
   if (track.album) url.searchParams.set("album_name", track.album);
-  if (duration > 0) url.searchParams.set("duration", String(Math.floor(duration / 1000)));
+  // if (duration > 0) url.searchParams.set("duration", String(Math.floor(duration / 1000)));
   const response = await request(url, signal);
   if (!response) return;
   const result = await response.json() as { instrumental?: boolean; syncedLyrics?: string; plainLyrics?: string };
@@ -48,7 +48,7 @@ export async function readUnison(track: Track, duration: number, signal: AbortSi
   if (track.title && artist) {
     url.searchParams.set("song", track.title);
     url.searchParams.set("artist", artist);
-    if (duration > 0) url.searchParams.set("duration", String(Math.round(duration / 1000)));
+    // if (duration > 0) url.searchParams.set("duration", String(Math.round(duration / 1000)));
   } else if (!isrc && !spotifyId) return;
 
   const key = url.href;
