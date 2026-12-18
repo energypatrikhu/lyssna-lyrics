@@ -80,6 +80,7 @@ import { startWrapped } from "./wrapped-view";
 import { currentWrappedCue, subscribeWrappedCue, type WrappedCue } from "./wrapped-playback";
 import { preparedWrappedLyrics, wrappedTrackDuration, type WrappedLyricCache } from "./wrapped-lyrics";
 import { startLyssnaNotifications } from "./lyssna-notifications";
+import { startSubmissionPlaylist } from "./submission-playlist";
 import { cachedLyssnaProfile, lyssnaSessionIdentity, subscribeLyssnaAccount } from "./lyssna-account";
 import { readActAs } from "./lyssna-act-as";
 import { isReviewerNotification } from "./creator/submission-feedback";
@@ -104,6 +105,7 @@ import ttmlCss from "./lyssna/load-ttml.css?inline";
 import reviewCss from "./creator/review.css?inline";
 import whatsNewCss from "./whats-new.css?inline";
 import viewCss from "./view.css?inline";
+import dropdownCss from "./dropdown.css?inline";
 import meterCss from "./creator/recording-meter.css?inline";
 import scrollbars from "./scrollbars.css?inline";
 import windowDragCss from "./window-drag.css?inline";
@@ -878,7 +880,7 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
     review ? reviewEditor?.subscribe ?? noReviewSubscription : noReviewSubscription,
     reviewEditor?.draft ?? noReviewDraft,
   );
-  const currentReviewDraft = review && editorDraft?.uri === review.uri &&
+  const currentReviewDraft = review && !review.exact && editorDraft?.uri === review.uri &&
     editorDraft.submission.id === review.submission.id && editorDraft.submission.revision === review.submission.revision
     ? editorDraft : undefined;
   const editedReviewLines = currentReviewDraft?.submission.changed ? currentReviewDraft.lines : undefined;
@@ -924,7 +926,9 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
   const cinemaFullscreen = fullscreenMode === "cinema" && !displayFullscreen;
   const resumeDisplay = !externalCinema && fullscreenMode === "display" && !displayFullscreen && preferences.fullscreen_remember_state;
   const immersive = fullscreen || externalCinema;
-  const displayedPreview = showingOriginal ? submittedLyrics : draft;
+  const previewLyrics = showingOriginal ? submittedLyrics : draft;
+  const displayedPreview = useMemo(() => previewLyrics && submittedLyrics
+    ? { ...previewLyrics, credit: "Lyssna Reviews" } : previewLyrics, [previewLyrics, submittedLyrics]);
   const foundLyrics = useTrackLyrics(track, duration, view, preferences, host, {
     seasonal: preferences.lyrics_snowfall && !showCreator,
     paused: !!displayedPreview,
@@ -1348,6 +1352,8 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
       const shortcut = settings.fullscreen_f_shortcut && isFullscreenShortcut(event);
       if (shortcut && (showSettings || showTtml || shownQuickPicker)) return;
       if (!shortcut && event.key !== "Escape" && event.key !== "F11") return;
+      if (event.key === "Escape" && event.composedPath().some(node =>
+        (node as Element).matches?.('[role="combobox"][aria-expanded="true"]'))) return;
       if (parent.querySelector(".lyssna-song-sheet:is(:popover-open, :modal), .lyssna-build-channels:popover-open") ||
         (event.key === "Escape" && parent.querySelector(".lyssna-review-quote-menu:popover-open"))) return;
       event.preventDefault();
@@ -1531,15 +1537,16 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
           <button type="button" className="ttml-draft-close" aria-label="Close lyrics preview" title="Close preview" onClick={dismissPreview}>
             <X size={15} aria-hidden="true" />
           </button>
-          <span role="status">{showingOriginal ? submittedLyrics ? "Showing submitted lyrics" : "Showing original lyrics"
+          <span role="status">{review?.historical ? `Displaying: Version ${review.historical.version}` :
+            showingOriginal ? submittedLyrics ? "Showing submitted lyrics" : "Showing original lyrics"
             : submittedLyrics ? "Showing the review preview" : "Showing your TTML draft"}</span>
-          {(review || preferences.ttml_creator) && openCreator && <button type="button" onClick={() => {
+          {!review?.historical && (review || preferences.ttml_creator) && openCreator && <button type="button" onClick={() => {
             if (fullscreen && !externalCinema) leaveFullscreen();
             openCreator();
           }}>{review && !currentReviewDraft ? "Open in Creator" : "Back to Creator"}</button>}
-          <button type="button" aria-pressed={showingOriginal} onClick={() => setShowingOriginal(value => !value)}>
+          {!review?.exact && <button type="button" aria-pressed={showingOriginal} onClick={() => setShowingOriginal(value => !value)}>
             {submittedLyrics ? "Submitted Lyrics" : "Original lyrics"}
-          </button>
+          </button>}
           <button type="button" aria-pressed={draftReviewer} onClick={() => setReviewerOverride(!draftReviewer)}>Reviewer mode</button>
         </div>}
       </> : <div className="lyrics-message"><Music2 /><h2>Play something you love</h2><p>Your lyrics will appear here.</p></div>)}
@@ -1657,9 +1664,10 @@ function startPlugin(host: Host, options: BuildOptions) {
   initializeSettingsBadges(options.hiddenVersion ?? options.channels[options.channel]);
   const capture = createSpotifyCapture(host);
   const notifications = startLyssnaNotifications();
+  const stopSubmissionPlaylist = startSubmissionPlaylist(host, notifications);
   importPluginPreferences();
   const stylesheet = document.createElement("style");
-  stylesheet.textContent = `${fontCss}\n${desktopCss}\n${settingsCss}\n${ttmlCss}\n${meterCss}\n${viewCss}\n${scrollbars}\n${windowDragCss}`;
+  stylesheet.textContent = `${fontCss}\n${desktopCss}\n${settingsCss}\n${ttmlCss}\n${meterCss}\n${viewCss}\n${scrollbars}\n${windowDragCss}\n${dropdownCss}`;
   document.head.append(stylesheet);
   const syncPausedSeekbar = () => document.documentElement.classList.toggle("lyssna-playback-paused", host.paused());
   const stopPausedSeekbar = host.watchControls(syncPausedSeekbar);
@@ -2000,7 +2008,7 @@ function startPlugin(host: Host, options: BuildOptions) {
       container.setAttribute("data-scroll-size-contained", "");
       const shadow = container.attachShadow({ mode: "open" });
       const style = document.createElement("style");
-      style.textContent = `${reviewCss}\n${kind === "whats-new" ? whatsNewCss : ""}\n${scrollbars}`;
+      style.textContent = `${reviewCss}\n${kind === "whats-new" ? whatsNewCss : ""}\n${scrollbars}\n${dropdownCss}`;
       const panel = document.createElement("div");
       panel.className = "review-sidebar-content";
       panel.id = `lyssna-${kind}-content`;
@@ -2055,8 +2063,9 @@ function startPlugin(host: Host, options: BuildOptions) {
       active={sidebar?.kind === "review"} preview={reviewPreview} onClose={() => closeSidebar()}
       notificationSubmission={sidebar?.notificationSubmission} onBackToFeedback={() => openSidebar("whats-new", "feedback")}
       onReviewed={acknowledgeReviewed}
-      onRefresh={() => reviewButton?.refresh()} onOpen={openSubmissionDraft} onDismissPreview={dismissReviewPreview} onPlay={(uri, preview, positionMs) => {
-        void playFeedbackTrack(uri, positionMs).catch(error => host.notifyError(String(error)));
+      onRefresh={() => reviewButton?.refresh()} onOpen={openSubmissionDraft} onDismissPreview={dismissReviewPreview} onPlay={(uri, preview, positionMs, switchingVersion) => {
+        if (!switchingVersion || spotifySongUri(host.track()?.id ?? "") !== uri)
+          void playFeedbackTrack(uri, positionMs).catch(error => host.notifyError(String(error)));
         if (positionMs !== undefined && !preview) return;
         if (preview) {
           reviewPreview = preview;
@@ -2074,7 +2083,7 @@ function startPlugin(host: Host, options: BuildOptions) {
   }
 
   function openSubmissionDraft(request: ReviewOpen) {
-    if (!matchesReview(reviewPreview?.submission, request.submission)) dismissReviewPreview();
+    if (reviewPreview?.exact || !matchesReview(reviewPreview?.submission, request.submission)) dismissReviewPreview();
     reviewEditor.open(request);
     if (openingSubmission) return;
     openingSubmission = true;
@@ -2088,6 +2097,10 @@ function startPlugin(host: Host, options: BuildOptions) {
 
   function openPreviewInCreator() {
     if (sidebar?.kind !== "review" || !reviewPreview || spotifySongUri(host.track()?.id ?? "") !== reviewPreview.uri) return false;
+    if (!reviewPreview.edit) {
+      host.notifyError("Select the current version before opening Creator.");
+      return true;
+    }
     openSubmissionDraft({ ...reviewPreview.edit, resumeDraft: true });
     return true;
   }
@@ -2515,6 +2528,7 @@ function startPlugin(host: Host, options: BuildOptions) {
       button?.remove();
       reviewButton?.dispose();
       whatsNewButton?.dispose();
+      stopSubmissionPlaylist();
       notifications.dispose();
       feedbackSeek?.abort();
       disposeSidebarPanel("review");

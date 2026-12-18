@@ -1,5 +1,207 @@
 # Lyssna Lyrics patch notes
 
+## v1.6.0-8112755
+
+### ✨ Highlights
+
+- **Sync queue** is now **Wanted** in **What's New**. Browse compact rows with cover art, artists, request counts and listeners, styled like Spotify releases.
+- Click a linked title or cover to open the track, use **Play** to listen, or select the bookmark to claim it for 24 hours. Select the green bookmark to release your claim.
+
+## v1.6.0-4819f56
+
+### ✨ Highlights
+
+- **Word sung by** and **Line sung by** now open compact singer lists in TTML Creator. Hover or click to choose a singer for one or more words or lines.
+
+## v1.6.0-cd52f49
+
+### ✨ Highlights
+
+- Right-click a word, line or section in **TTML Creator** to see action icons matching the Lyssna app.
+
+## v1.6.0-8efd307
+
+### ✨ Highlights
+
+- **Fix splits** now checks speech suggestions for words missing from the dictionary. It can correct **an/oth/er** and **an/o/ther** to **a/no/ther** while keeping the original timings. Your saved splits still take priority.
+
+## v1.6.0-9424c55
+
+### ✨ Highlights
+
+- Submission playlists now use your Lyssna username. The next refresh renames **My Lyssna Submissions** and keeps custom playlist names.
+
+## v1.6.0-d382c9e
+
+### ✨ Highlights
+
+- With **Spotify Tweaks > Refined share menu** enabled, playlist menus now show **Copy Clean URL** in place of **Share**. Copy a playlist link in one click without tracking parameters.
+
+## v1.6.0-da39dda
+
+### ✨ Highlights
+
+- **Check** now applies Lyssna's suggested capitalisation, regional spelling, dash and quote fixes when it can preserve timing. Use **Undo** to restore the previous text.
+- Opening **Check** runs a fresh review. Spotify's explicit tag helps choose the version when Lyssna is unsure. **Go to line** keeps the selected line in view longer during playback.
+- Moderators can set capitalisation per song and choose US, UK or Canadian spelling for a lead artist.
+
+### ⚙️ Account
+
+- The playlist **Refresh** icon spins while syncing. Refresh your cover to remove the contribution label unless the playlist includes minor contributions.
+
+## v1.6.0-e7f5d67
+
+### ✨ Highlights
+
+- The **Account** tab now groups settings under **Account**, **Admin**, and **Playlist**. Only admins see **Admin**.
+- Refresh your playlist to update its cover. It now says **Originals only** when every synced song is an original submission.
+
+## v1.6.0-0a7083e
+
+### ✨ Highlights
+
+- Playlist sync messages now appear above the settings footer and disappear after three seconds.
+
+## v1.6.0-ff095d4
+
+### ✨ Highlights
+
+- **My Lyssna Submissions** now refreshes on uploads and approvals by default. In **Account**, choose every 6, 12, or 24 hours, every 3 or 7 days, or manual refresh only.
+- The playlist ID now uses a gray badge. Sync messages appear below the playlist controls.
+- Playlist covers now load your profile picture separately to avoid a cached image blocking artwork updates. Click **Refresh** to retry a previous failure.
+
+## v1.6.0-0783bc7
+
+### ✨ Highlights
+
+- **Playlist link** now shows the selectable Spotify playlist ID. **Open playlist** sits beside **Unlink**.
+
+## v1.6.0-5e4a06b
+
+### ✨ Highlights
+
+- Playlist covers now show your Lyssna profile picture beside your @username. Select **Refresh** to update an existing cover. The cover preview is gone from Account settings.
+
+## v1.6.0-caee870
+
+### ✨ Highlights
+
+- Create **My Lyssna Submissions** under **Settings > Account** using approved contributions linked to Spotify. **Refresh** updates the playlist linked on this device and keeps unrelated tracks you added.
+- Sort by approval date, contribution share, title, artist or Lyssna plays. Turn on **Include minor contributions** to include shares below 10%. Original submissions always qualify.
+- Preview a cover with the Lyssna logo, your username and your choices. The plugin generates it locally and uploads it to Spotify when you create the playlist or refresh with different options.
+
+## v1.6.0-957d5a3
+
+### ✨ Highlights
+
+- TTML Creator retries temporary Genius failures once and keeps timing edits made while sections load. New drafts started by pasting untimed lyrics can also receive Genius sections automatically.
+
+## v1.6.0-8266d6c
+
+### ✨ Highlights
+
+- **Submit** and **Resend** check formatting without opening a window. Only a fully clean result skips review. Warnings, errors, disputed findings, skipped checks and required song version choices open the review window.
+
+## v1.6.0-067c930
+
+### ✨ Highlights
+
+- **Submit** and **Resend** continue automatically when the formatting check finds no unresolved errors and no song version needs choosing. Warnings alone no longer require acknowledgement.
+- Instrumental dots no longer appear between a lead line and its attached background vocals.
+
+## v1.6.0-1e0866a
+
+### ✨ Highlights
+
+- **Fix splits** in TTML Creator uses your saved splits and the shared dictionary to correct existing syllable breaks. It can also rejoin sounds like **woah** and **brr** when their pieces are untimed or timed continuously.
+- Automatic suggestions now handle more compounds, plurals and stretched sounds. Words like **hap/pe/ning** get fewer splits when sung quickly.
+- The **Lyssna** animator eases words and letters back into place while keeping finished words steady.
+
+## v1.6.0-baa7293
+
+### ✨ Highlights
+
+- Open dropdowns now have a faint outer border with no divider between the selected value and the options.
+- Review summaries now capitalise **Version** consistently, including **Submitted Version 2**.
+
+## v1.6.0-35088d4
+
+### ✨ Highlights
+
+- Single-line **Summary** entries now sit vertically centred beside profile pictures. Longer messages keep their original alignment.
+
+## v1.6.0-d0db1d6
+
+### ✨ Highlights
+
+- **Summary** replaces Conversation in Review. See who submitted each version and when, alongside comments, review notes and line restorations.
+- Current submissions and edited review previews now credit **Lyssna Reviews**, just like older versions.
+
+## v1.6.0-d2482a3
+
+### ✨ Highlights
+
+- Dropdowns across Lyssna Lyrics now open flush against the selected value, with full-width grey highlights for mouse and keyboard navigation. Font, section and singer suggestions keep their search fields.
+- Historical review previews now credit **Lyssna Reviews** in the lyrics footer. The preview bar still shows the version number.
+
+## v1.6.0-50cb554
+
+### ✨ Highlights
+
+- The **Review** version picker uses grey highlights across the full row for selection, hover and keyboard navigation.
+
+## v1.6.0-6e0755d
+
+### ✨ Highlights
+
+- Hovering or using the keyboard in the **Review** version picker now highlights the full row in green. Only the outside corners are rounded.
+
+## v1.6.0-f08e1b3
+
+### ✨ Highlights
+
+- In **Review**, the version picker expands into a single rounded control. The selected version stays in place while the other versions appear directly below or above it.
+
+## v1.6.0-59afa28
+
+### ✨ Highlights
+
+- In **Review**, choose a version beside **Open on site** to preview it in the lyrics view. Older versions show their number in the footer. Return to the current version to edit or decide the submission.
+- Removed **Compare TTML** and **Show submitted lyrics** from the sidebar. **Restore lines** remains available on earlier versions of pending submissions.
+- **Check** in TTML Creator now uses the Lyssna app's green **Beta** badge.
+
+## v1.6.0-8312ed9
+
+### ✨ Highlights
+
+- Lyrics and section headings stay sharp while you scroll through a song. Blur returns when the view follows the active line again.
+
+## v1.6.0-15b3998
+
+### ✨ Highlights
+
+- Syllable suggestions in TTML Creator and automatic lyric splitting now preserve more compound word boundaries, including **with/out**, **with/in**, **week/end** and **heart/ache**.
+
+## v1.6.0-edf2ad6
+
+### ✨ Highlights
+
+- TTML Creator's formatting panel follows **Liquid Glass** and opens centred under **Check** when space allows. The scrollbar stays inside the panel while the header and submission controls stay visible.
+
+## v1.6.0-62a3aca
+
+### ✨ Highlights
+
+- **Check (Beta)** opens a compact glass panel in TTML Creator. Expand issues by category to see flagged lyrics, timing ranges, fixes and links to editor lines.
+- Choose **Explicit** or **Clean** with one click and see the capitalisation style Lyssna uses. Moderators can change the style for songs led by that artist.
+- Live checks run one at a time and skip outdated edits while you work.
+
+## v1.6.0-82f8238
+
+### ✨ Highlights
+
+- The **Recording** dropdown in **Check formatting** now matches the other TTML Creator controls.
+
 ## v1.6.0-ebdbabe
 
 ### ✨ Highlights

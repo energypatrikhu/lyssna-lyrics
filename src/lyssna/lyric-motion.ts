@@ -163,14 +163,25 @@ export class CountdownSprings {
   }
 }
 
+const gapCache = new WeakMap<Line[], VocalGap[]>();
+
 export function vocalGaps(lines: Line[]): VocalGap[] {
-  const intervals = lines
-    .map((line, index) => ({
-      start: line.start_ms,
-      end: vocalEnd(line),
-      index,
-    }))
-    .sort((a, b) => a.start - b.start);
+  const cached = gapCache.get(lines);
+  if (cached) return cached;
+  // Group in display order before sorting by time. An attached vocal can
+  // start before its lead or answer it several seconds later.
+  const intervals: { start: number; end: number; index: number; after: number }[] = [];
+  lines.forEach((line, index) => {
+    const phrase = intervals.at(-1);
+    if (phrase && line.background && !line.standaloneBackground && !line.section) {
+      phrase.start = Math.min(phrase.start, line.start_ms);
+      phrase.end = Math.max(phrase.end, vocalEnd(line));
+      phrase.after = index;
+    } else {
+      intervals.push({ start: line.start_ms, end: vocalEnd(line), index, after: index });
+    }
+  });
+  intervals.sort((a, b) => a.start - b.start);
   const gaps: VocalGap[] = [];
   let end = 0,
     after = -1;
@@ -184,36 +195,21 @@ export function vocalGaps(lines: Line[]): VocalGap[] {
       });
     if (interval.start > end) {
       end = interval.end;
-      after = interval.index;
+      after = interval.after;
     } else {
       end = Math.max(end, interval.end);
-      after = Math.max(after, interval.index);
+      after = Math.max(after, interval.after);
     }
   }
+  gapCache.set(lines, gaps);
   return gaps;
 }
 
-export function vocalGap(lines: Line[], time: number, ends?: readonly number[]) {
-  let opposite: boolean | undefined;
-  let start = 0,
-    end = Infinity,
-    after = -1;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const endMs = ends?.[index] ?? vocalEnd(line);
-    if (time >= line.start_ms && time < endMs) return undefined;
-    if (endMs <= time && endMs >= start) {
-      start = endMs;
-      after = index;
-    }
-    if (line.start_ms > time && line.start_ms < end) {
-      end = line.start_ms;
-      opposite = line.opposite;
-    }
+export function vocalGap(lines: Line[], time: number) {
+  for (const gap of vocalGaps(lines)) {
+    if (time < gap.start) break;
+    if (time < gap.end) return gap;
   }
-  return Number.isFinite(end) && end - start >= 2500
-    ? { start, end, after, opposite }
-    : undefined;
 }
 
 /** After a restart or long seek, lyrics slide to the new line over this long
@@ -259,16 +255,16 @@ export class Spring {
   ) {
     this.position = this.goal = position;
   }
-  step(seconds: number, restTolerance = 0, settle = false): number {
+  step(seconds: number, restTolerance = 0, settleRate = 0): number {
     const offset = this.position - this.goal;
     let v = this.velocity;
     if (!offset && !v) return this.position;
     // A critically damped return can still cross the goal if the incoming
     // velocity is too high. Bound it so offset + (v + f * offset) * t
-    // keeps its sign. Double the frequency to keep the original return brisk.
-    const d = settle ? 1 : this.damping;
-    const f = this.frequency * 2 * Math.PI * (settle ? 2 : 1);
-    if (settle && offset * (v + f * offset) <= 0) v = -f * offset;
+    // keeps its sign even as the return speeds up.
+    const d = settleRate ? 1 : this.damping;
+    const f = this.frequency * 2 * Math.PI * (settleRate || 1);
+    if (settleRate && offset * (v + f * offset) <= 0) v = -f * offset;
     // With a fixed goal, the undamped amplitude bounds the remaining travel.
     // Checking velocity too keeps a fast crossing from ending a bounce early.
     if (restTolerance && f > 0 && d >= 0 &&
@@ -545,6 +541,7 @@ export function letterGoals(
  * resting shape. */
 export class SyllableSprings {
   private readonly settleWords = MOTION.settleWords;
+  private returnSeconds = 0;
   scale: Spring;
   lift: Spring;
   glow: Spring;
@@ -561,9 +558,18 @@ export class SyllableSprings {
     this.lift.goal = goal.lift;
     // Keep full precision through the sung portion, including letter waves.
     // At rest allow 0.1% scale, 0.001em lift and under 0.6% glow opacity.
-    const settle = finished && this.settleWords;
-    this.scale.step(seconds, finished ? 0.001 : 0, settle);
-    this.lift.step(seconds, finished ? 0.001 : 0, settle);
+    // The fill finishes ahead of the voice. Ease from normal speed to the
+    // fast tail over 120 ms, sampling mid-frame to handle low frame rates.
+    let settleRate = 0;
+    if (finished && this.settleWords) {
+      const t = Math.min(1, (this.returnSeconds + seconds / 2) / 0.12);
+      settleRate = 1 + t * t * (3 - 2 * t);
+      this.returnSeconds += seconds;
+    } else {
+      this.returnSeconds = 0;
+    }
+    this.scale.step(seconds, finished ? 0.001 : 0, settleRate);
+    this.lift.step(seconds, finished ? 0.001 : 0, settleRate);
     if (paintGlow) {
       this.glow.goal = goal.glow;
       this.glow.step(seconds, finished ? 0.003 : 0);

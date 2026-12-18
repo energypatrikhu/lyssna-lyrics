@@ -65,6 +65,11 @@
   vertical-align: 1px;
   white-space: nowrap;
 }
+.setting-badge.playlist-id {
+  background: light-dark(#e7e7e7, #383838);
+  color: light-dark(#494949, #dedede);
+  user-select: all;
+}
 button.setting-badge {
   cursor: pointer;
 }
@@ -489,6 +494,7 @@ button.setting-badge:focus-visible {
 .lyrics-settings-tabs button svg {
   flex-shrink: 0;
 }
+.lyrics-settings-account[data-unread-settings] > span,
 .lyrics-settings-tabs button[data-unread-settings] svg {
   color: var(--settings-badge-color);
 }
@@ -1179,6 +1185,7 @@ button.setting-badge:focus-visible {
 .nightly-step.failed > svg {
   color: #f15e6c;
 }
+.playlist-refreshing,
 .nightly-step.running > svg {
   animation: nightly-spin 1s linear infinite;
 }

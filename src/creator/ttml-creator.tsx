@@ -17,6 +17,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  ArrowLeft, ArrowLeftRight, ArrowRight, BetweenHorizontalEnd, BetweenHorizontalStart, BookmarkPlus,
+  CornerDownLeft, Eraser, Layers, Link2, Merge, MessageSquare, Pencil, Replace, Space, TextSelect, TimerOff, Users,
   ChevronDown,
   ListChecks,
   Copy,
@@ -33,6 +35,7 @@ import {
   RotateCcw,
   Save,
   Scissors,
+  LoaderCircle,
   Send,
   Settings,
   Tags,
@@ -56,7 +59,7 @@ import { creatorSpotifyTrack, creatorTrackMeta, readCreatorTrackMetadata } from 
 import { parseLocalTtml } from "../local-lyrics";
 import type { SubmissionFeedback } from "../lyssna-submission";
 import { FormatReview, useLiveFormatting } from "./format-review";
-import { FormatFailure, type FormatOptions, type FormatReport } from "./format-check";
+import { autoFix, FormatFailure, type FormatOptions, type FormatReport } from "./format-check";
 import { applySongDraftToReview, matchesReview, resumeReviewLines, reviewMetadata, reviewTtmlWithEdits, useReviewComments, type ReviewEditor, type ReviewRevision } from "./review-editor";
 import { matchingReviewLines, matchingWordQuote, type ReviewQuoteWord } from "./review-quotes";
 import { resendSync } from "./submission-feedback";
@@ -147,7 +150,7 @@ import {
   removeSpaces,
   setLineText,
   hasJapanese,
-  fixIngSplits,
+  fixSplits,
   splitAllWords,
   splitJapanese,
   splitMatching,
@@ -217,7 +220,7 @@ import {
   CreatorRomanizationSelect,
   CreatorSettingsDialog,
   actionFor,
-  fixIngSplitsLabel,
+  fixSplitsLabel,
   loadKeys,
   saveKeys,
 } from "./ttml-keys";
@@ -254,6 +257,8 @@ function geniusLookup(title: string, artist: string) {
   return url;
 }
 
+class TemporaryGeniusError extends Error {}
+
 async function getGeniusText(title: string, artist: string, romanized = false) {
   const query = new URLSearchParams({ title, artist, romanized: romanized ? "1" : "0" });
   const signed = hasLyssnaSession() ? await lyssnaAccountRequest(`/v1/genius/lyrics?${query}`).catch(() => undefined) : undefined;
@@ -261,6 +266,8 @@ async function getGeniusText(title: string, artist: string, romanized = false) {
   const response = signed?.ok ? signed : await fetch(romanized
     ? geniusLookup(`${title} (Romanized)`, "Genius Romanizations") : geniusLookup(title, artist),
     { credentials: "omit", signal: AbortSignal.timeout(12_000) });
+  if (response.status === 429) throw new Error("Genius rate limit reached.");
+  if (response.status >= 500) throw new TemporaryGeniusError("Genius lyrics unavailable");
   if (!response.ok) throw new Error("Genius lyrics unavailable");
   const { text } = await response.json() as { text?: unknown };
   if (typeof text !== "string" || !text.trim()) throw new Error("Genius lyrics missing");
@@ -302,12 +309,12 @@ const PREDICT_AFTER_PAUSE_KEY = "lyssna.ttml-predict-after-pause";
 const SUGGEST_DUET_KEY = "lyssna.ttml-suggest-duet";
 const REPLAY_ON_DOUBLE_CLICK_KEY = "lyssna.ttml-replay-on-double-click";
 const WORD_ROMAN_KEY = "lyssna.ttml-word-roman";
-const SHOW_FIX_ING_SPLITS_KEY = "lyssna.ttml-show-fix-ing-splits";
+const SHOW_FIX_SPLITS_KEY = "lyssna.ttml-show-fix-ing-splits";
 type Tab = "write" | "sync" | "preview";
 const HISTORY_LIMIT = 200;
 const WINDOWED_DRAFT_LINES = 24;
 const WAVEFORM_BUCKETS = 2400;
-const shortcutFields = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+const shortcutFields = "input, textarea, select, [role='combobox'], [contenteditable]:not([contenteditable='false'])";
 const editShortcutOverlays = ".lyrics-settings-backdrop, .ttml-recording-popover, .review-panel, .review-resize-handle";
 const shortcutOverlays = `${editShortcutOverlays}, .ttml-spectrum-menu`;
 
@@ -517,6 +524,7 @@ export function TtmlCreator({
     writeStorage("lyssna.ttml-spectrum-division", String(next));
   }, []);
   const [reviewEdit, setReviewEdit] = useState<ReviewRevision & {
+    songId?: string;
     uri: string; baseline: string; ttml: string; lyrics: Lyrics; lines: CreatorLine[]; entries: MetaEntry[];
   }>();
   const [draftReview, setDraftReview] = useState<ReviewRevision>();
@@ -565,7 +573,7 @@ export function TtmlCreator({
 
   const [lines, setLinesRaw] = useState<CreatorLine[]>([]);
   const initialDraft = useRef<{ uri: string; lines: CreatorLine[]; stored: boolean }>(undefined);
-  const sectionSeed = useRef<{ uri: string; lines: CreatorLine[]; text: string; automatic: boolean }>(undefined);
+  const sectionSeed = useRef<{ uri: string; lines: CreatorLine[]; text: string; automatic: boolean; retryAt?: number }>(undefined);
   const linesRef = useRef(lines);
   const replaceLines = useCallback((next: CreatorLine[]) => {
     linesRef.current = next;
@@ -839,14 +847,25 @@ export function TtmlCreator({
 
   useEffect(() => {
     const seed = sectionSeed.current;
-    if (!track || draftPreview || reviewing || !seed || seed.uri !== track.uri ||
-        seed.lines !== lines || seed.text !== text || lines.some(line => line.part)) return;
+    if (!track || draftPreview || reviewing || textMode || !seed || seed.uri !== track.uri ||
+        seed.text !== text || !lines.length || lines.some(line => line.part)) return;
     let active = true;
-    void fetchGenius(track).then(found => {
+    let retry: number | undefined;
+    const ready = () => active && root.isConnected && sectionSeed.current === seed &&
+      current.current.uri === seed.uri && current.current.text === seed.text &&
+      linesRef.current === lines && !reviewEditor.request();
+    const load = () => void fetchGenius(track).then(found => {
+      if (!ready()) return;
       const draft = current.current;
-      if (!active || !root.isConnected || sectionSeed.current !== seed || draft.uri !== seed.uri ||
-          linesRef.current !== seed.lines || draft.text !== seed.text || reviewEditor.request()) return;
       sectionSeed.current = undefined;
+      // Timing taps replace the array while Genius is loading. Align against
+      // the latest timings, but never replace edited lyrics or vocal roles.
+      if (lines !== seed.lines && (!sameCreatorText(seed.lines, lines) || lines.some((line, i) => {
+        const original = seed.lines[i];
+        return line.background !== original.background || line.opposite !== original.opposite ||
+          line.sungBy !== original.sungBy || line.voiceColors !== original.voiceColors ||
+          line.units.some((unit, j) => unit.sungBy !== original.units[j].sungBy);
+      }))) return;
       const sections = applySections(lines, found);
       if (!sections) return;
       const tagged = duetsFromSingers(sections, track.artists, suggestDuet);
@@ -854,11 +873,35 @@ export function TtmlCreator({
       if (seed.automatic && saved.current.content === contentOf(lines, text, draft.metadata)) {
         saved.current.content = contentOf(tagged, taggedText, draft.metadata);
       }
+      if (lines !== seed.lines) {
+        history.current.past = [...history.current.past.slice(-HISTORY_LIMIT), {
+          lines, draft: { text, metadata: draft.metadata, appleOriginal: draft.appleOriginal },
+        }];
+        history.current.future = [];
+      }
       replaceLines(tagged);
       setText(taggedText);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [track, draftPreview, reviewing, lines, text, fetchGenius, reviewEditor, replaceLines, root, suggestDuet]);
+    }, error => {
+      if (!ready()) return;
+      const temporary = error instanceof TemporaryGeniusError || error instanceof TypeError || error?.name === "TimeoutError";
+      if (temporary && !seed.retryAt) {
+        seed.retryAt = Date.now() + 1500;
+        retry = window.setTimeout(() => { if (ready()) load(); }, 1500);
+        return;
+      }
+      sectionSeed.current = undefined;
+      if (temporary)
+        notify("Genius is unavailable. Retry later with Genius > Sections from Genius.", true);
+    }).catch(() => {
+      if (active && current.current.uri === seed.uri)
+        notify("Couldn't apply Genius sections. Your draft is unchanged.", true);
+    });
+    // Timing edits restart this effect. Keep one retry deadline per draft.
+    const delay = (seed.retryAt ?? 0) - Date.now();
+    if (delay > 0) retry = window.setTimeout(() => { if (ready()) load(); }, delay);
+    else load();
+    return () => { active = false; window.clearTimeout(retry); };
+  }, [track, draftPreview, reviewing, textMode, lines, text, fetchGenius, reviewEditor, replaceLines, root, suggestDuet, window, notify]);
 
   const lastPosition = useRef<{ track: Track | undefined; position: number; seek: number }>(undefined);
   useEffect(() => {
@@ -1231,6 +1274,10 @@ export function TtmlCreator({
     const unknown = [...new Set(unknownSections(text))];
     if (unknown.length) notify(`Unrecognized section names left out: ${unknown.slice(0, 3).join(", ")}`, true);
     setLines(parsed);
+    if (track && !imported && !lines.length && !initialDraft.current?.stored && parsed.length &&
+        !parsed.some(line => line.part || line.opposite)) {
+      sectionSeed.current = { uri: track.uri, lines: linesRef.current, text, automatic: false };
+    }
     // Timing picks up at the first word still waiting for a tap.
     const line = parsed.findIndex((each) =>
       each.units.some((unit) => unit.start === undefined),
@@ -1467,15 +1514,15 @@ export function TtmlCreator({
     restructure(next);
     notify(japanese ? "Split Japanese words per symbol." : "Split words into syllables.");
   };
-  const [showFixIngSplits, setShowFixIngSplits] = useState(() => readStorage(SHOW_FIX_ING_SPLITS_KEY) === "1");
-  const fixDraftIngSplits = () => {
-    const { lines: fixed, count } = fixIngSplits(lines);
+  const [showFixSplits, setShowFixSplits] = useState(() => readStorage(SHOW_FIX_SPLITS_KEY) === "1");
+  const fixDraftSplits = () => {
+    const { lines: fixed, count } = fixSplits(lines, learned);
     if (!count) {
-      notify("No “ing” splits to fix.");
+      notify("No splits to fix.");
       return;
     }
     setLines(fixed);
-    notify(`Fixed ${count} “ing” ${count === 1 ? "split" : "splits"}.`);
+    notify(`Fixed splits in ${count} ${count === 1 ? "word" : "words"}.`);
   };
   const japanese = useMemo(() => hasJapanese(lines), [lines]);
   const splitButtons = <>
@@ -1485,9 +1532,9 @@ export function TtmlCreator({
     {showShortcut("japanese") && japanese && <button onClick={() => splitDraft(true)} title="Split Japanese by symbol while preserving small kana, long vowels, and word readings">
       <Languages size={15} /> Split Japanese per symbol
     </button>}
-    {showFixIngSplits && <button type="button" disabled={!lines.length} onClick={fixDraftIngSplits}
-      title="Move the consonant into an existing “ing” or “in’” split and shift its timing earlier">
-      <Scissors size={15} /> {fixIngSplitsLabel}
+    {showFixSplits && <button type="button" disabled={!lines.length} onClick={fixDraftSplits}
+      title="Correct existing splits using saved splits, the dictionary and speech suggestions. Whole words stay intact.">
+      <Scissors size={15} /> {fixSplitsLabel}
     </button>}
   </>;
   const [romanNote, setRomanNote] = useState("");
@@ -1665,27 +1712,30 @@ export function TtmlCreator({
   };
   const dropClass = (key: string) =>
     drop.startsWith(`${key}:`) ? ` drop-${drop.slice(key.length + 1)}` : "";
-  const voiceGroup = (index: number): MenuAction[][] => {
+  const voiceGroup = (index: number, word?: { at: Cursor; targets: Cursor[] }): MenuAction[][] => {
     const voices = sectionVoices(lines, index);
     if (!voices.length) return [];
     const currentVoice = lineVoice(lines, index);
     const targets = picked.has(index) ? picked : [index];
-    return [voices.map((voice, at) => ({
-      label: `Line sung by ${voice}`,
-      checked: at === currentVoice,
-      run: () => setLines(setLineVoice(lines, targets, voice)),
-    }))];
-  };
-  const wordVoiceGroup = (at: Cursor, targets: Cursor[]): MenuAction[][] => {
-    const voices = sectionVoices(lines, at.line);
-    if (!voices.length) return [];
-    const own = unitVoice(lines, at);
-    const currentVoice = own >= 0 ? own : lineVoice(lines, at.line);
-    return [voices.map((voice, index) => ({
-      label: `${targets.length > 1 ? "Words" : "Word"} sung by ${voice}`,
-      checked: index === currentVoice,
-      run: () => setLines(setUnitVoice(lines, targets, voice)),
-    }))];
+    const actions: MenuAction[] = [];
+    if (word) {
+      const own = unitVoice(lines, word.at);
+      actions.push({
+        icon: Users, label: word.targets.length > 1 ? "Words sung by" : "Word sung by",
+        submenu: voices.map((voice, at) => ({
+          label: voice, checked: at === (own >= 0 ? own : currentVoice),
+          run: () => setLines(setUnitVoice(lines, word.targets, voice)),
+        })),
+      });
+    }
+    actions.push({
+      icon: Users, label: picked.has(index) && picked.size > 1 ? "Lines sung by" : "Line sung by",
+      submenu: voices.map((voice, at) => ({
+        label: voice, checked: at === currentVoice,
+        run: () => setLines(setLineVoice(lines, targets, voice)),
+      })),
+    });
+    return [actions];
   };
   const commentActions = (index: number, unit?: number): MenuAction[][] => {
     const line = lines[index];
@@ -1693,7 +1743,7 @@ export function TtmlCreator({
     if (!commentOnQuote || !text?.trim()) return [];
     const matches = matchingReviewLines(lines, line, textOf);
     const actions: MenuAction[] = [{
-      label: "Comment on line...",
+      icon: MessageSquare, label: "Comment on line...",
       run: () => commentOnQuote({ text, startsMs: matches.map(match => lineSpan(match)?.start) }),
     }];
     if (unit !== undefined && line.units[unit]) {
@@ -1713,7 +1763,7 @@ export function TtmlCreator({
       };
       const wordIndex = line.units.slice(1, unit + 1).filter(part => !part.joined).length;
       const quote = matchingWordQuote(matches, wordsOf(line), wordIndex, wordsOf);
-      if (quote) actions.push({ label: "Comment on word...", run: () => commentOnQuote(quote) });
+      if (quote) actions.push({ icon: MessageSquare, label: "Comment on word...", run: () => commentOnQuote(quote) });
     }
     return [actions];
   };
@@ -1722,14 +1772,15 @@ export function TtmlCreator({
     if (!line) return [];
     const span = lineSpan(line);
     const timing: MenuAction[] = [
-      { label: "Play from this line", disabled: !span, run: () => span && seek(span.start) },
-      { label: "Clear line timing", disabled: !span, run: () => setLines(clearLines(lines, new Set([index]))) },
+      { icon: Play, label: "Play from this line", disabled: !span, run: () => span && seek(span.start) },
+      { icon: TimerOff, label: "Clear line timing", disabled: !span, run: () => setLines(clearLines(lines, new Set([index]))) },
     ];
     const directions: MenuAction[] = ([
       [undefined, "Auto direction"],
       ["ltr", "Left to right"],
       ["rtl", "Right to left"],
     ] as const).map(([direction, label]) => ({
+      icon: direction === "rtl" ? ArrowLeft : direction === "ltr" ? ArrowRight : ArrowLeftRight,
       label,
       checked: line.direction === direction,
       run: () => {
@@ -1746,21 +1797,21 @@ export function TtmlCreator({
     return [
       ...commentActions(index),
       [
-        { label: "Insert line above", run: () => addAt(index - 1) },
-        { label: "Insert line below", run: () => addAt(index) },
+        { icon: BetweenHorizontalStart, label: "Insert line above", run: () => addAt(index - 1) },
+        { icon: BetweenHorizontalEnd, label: "Insert line below", run: () => addAt(index) },
         {
-          label: "Duplicate line",
+          icon: Copy, label: "Duplicate line",
           run: () => setLines(duplicateLine(lines, index)),
         },
       ],
       [
         {
-          label: "Background vocal",
+          icon: Layers, label: "Background vocal",
           checked: line.background,
           run: () => flagLine(index, "background"),
         },
         ...(!sectionVoices(lines, index).length ? [{
-          label: "Duet",
+          icon: Users, label: "Duet",
           checked: line.opposite,
           run: () => flagLine(index, "opposite"),
         }] : []),
@@ -1768,13 +1819,13 @@ export function TtmlCreator({
       ...voiceGroup(index),
       directions,
       [{
-        label: line.part ? "Edit section" : "Start section here",
+        icon: BookmarkPlus, label: line.part ? "Edit section" : "Start section here",
         run: () => editSection(index),
-      }, ...(line.part ? [{ label: "Remove section", run: () => setLines(setSection(lines, index)) }] : [])],
+      }, ...(line.part ? [{ icon: Eraser, label: "Remove section", run: () => setLines(setSection(lines, index)) }] : [])],
       timing,
       [
         {
-          label: "Delete line",
+          icon: Trash2, label: "Delete line",
           run: () => restructure(removeLine(lines, index)),
         },
       ],
@@ -1785,8 +1836,8 @@ export function TtmlCreator({
     const unit = line?.units[at.unit];
     if (!line || !unit) return [];
     if (textLocked) return [...commentActions(at.line, at.unit), [
-      { label: "Play from this word", disabled: unit.start === undefined, run: () => playUnit(at) },
-      { label: "Clear word timing", run: () => setLines(clearTiming(lines, at)) },
+      { icon: Play, label: "Play from this word", disabled: unit.start === undefined, run: () => playUnit(at) },
+      { icon: TimerOff, label: "Clear word timing", run: () => setLines(clearTiming(lines, at)) },
     ]];
     const suggestion = suggestSplit(unit.text, learned, unit);
     const chosen =
@@ -1799,26 +1850,26 @@ export function TtmlCreator({
     return [
       ...commentActions(at.line, at.unit),
       [
-        { label: "Split word…", run: () => syncRoman && unit.roman ? setSplittingReading(at) : setSplitting(at) },
-        ...(!syncRoman && unit.roman ? [{ label: "Split reading…", run: () => setSplittingReading(at) }] : []),
+        { icon: Scissors, label: "Split word…", run: () => syncRoman && unit.roman ? setSplittingReading(at) : setSplitting(at) },
+        ...(!syncRoman && unit.roman ? [{ icon: Scissors, label: "Split reading…", run: () => setSplittingReading(at) }] : []),
         {
-          label: "Auto-segment word",
+          icon: Wand2, label: "Auto-segment word",
           disabled: !suggestion.length,
           run: () =>
             restructure(splitUnit(lines, at, cutAt(unit.text, suggestion))),
         },
         {
-          label: "Replace word…",
+          icon: Replace, label: "Replace word…",
           run: () => setReplacing(at),
         },
         ...(gaps.length ? [{
-          label: "Remove spaces",
+          icon: Link2, label: "Remove spaces",
           run: () => setLines(previous => removeSpaces(previous, gaps)),
         }] : []),
         ...(at.unit > 0
           ? [
               {
-                label: unit.joined
+                icon: unit.joined ? Space : Link2, label: unit.joined
                   ? "Space before this syllable"
                   : "Join to the word before",
                 run: () => setLines(toggleJoin(lines, at)),
@@ -1826,19 +1877,19 @@ export function TtmlCreator({
             ]
           : []),
         ...(line.units[at.unit + 1] ? [{
-          label: line.units[at.unit + 1].joined ? "Merge with next syllable" : "Merge with next word",
+          icon: Merge, label: line.units[at.unit + 1].joined ? "Merge with next syllable" : "Merge with next word",
           run: () => restructure(mergeNext(lines, at)),
         }] : []),
-        { label: "Delete word", run: () => commitWord(at, "") },
+        { icon: Trash2, label: "Delete word", run: () => commitWord(at, "") },
       ],
       [
         {
-          label: "Move following words to new line",
+          icon: CornerDownLeft, label: "Move following words to new line",
           disabled: (chosen ? firstChosen : at.unit) === 0,
           run: () => restructure(breakLine(lines, at, false, group)),
         },
         {
-          label: chosen
+          icon: CornerDownLeft, label: chosen
             ? "Move selected words to new line"
             : "Move this word to new line",
           disabled: !chosen && line.units.length < 2,
@@ -1847,37 +1898,36 @@ export function TtmlCreator({
       ],
       [
         {
-          label: "Background line",
+          icon: Layers, label: "Background line",
           checked: line.background,
           run: () => setLines(toggleLine(lines, at.line, "background")),
         },
         ...(!sectionVoices(lines, at.line).length ? [{
-          label: "Duet line",
+          icon: Users, label: "Duet line",
           checked: line.opposite,
           run: () => setLines(toggleLine(lines, at.line, "opposite")),
         }] : []),
       ],
-      ...wordVoiceGroup(at, chosen ? group : [at]),
-      ...voiceGroup(at.line),
+      ...voiceGroup(at.line, { at, targets: chosen ? group : [at] }),
       [
         {
-          label: "Insert new line before",
+          icon: BetweenHorizontalStart, label: "Insert new line before",
           run: () => {
             addBlankLine(at.line - 1);
           },
         },
         {
-          label: "Insert new line after",
+          icon: BetweenHorizontalEnd, label: "Insert new line after",
           run: () => {
             addBlankLine(at.line);
           },
         },
         {
-          label: "Duplicate line",
+          icon: Copy, label: "Duplicate line",
           run: () => restructure(duplicateLine(lines, at.line)),
         },
         {
-          label: "Delete line",
+          icon: Trash2, label: "Delete line",
           run: () => restructure(removeLine(lines, at.line)),
         },
       ],
@@ -2904,7 +2954,7 @@ export function TtmlCreator({
       !!box.closest(".ttml-creator")
     );
   };
-  const [formatDialog, setFormatDialog] = useState<{ uri: string; lines: CreatorLine[]; ttml: string; report?: FormatReport; forSubmit?: boolean }>();
+  const [formatDialog, setFormatDialog] = useState<{ uri: string; lines: CreatorLine[]; ttml: string; report?: FormatReport; forSubmit?: boolean; anchor?: DOMRect; pass?: number }>();
   const [formatChoice, setFormatChoice] = useState<{ uri: string; revision?: string; lines: CreatorLine[]; options: FormatOptions }>();
   const formatRevision = activeReview?.revision ?? revisionToResend?.revision;
   const formatOptions = useMemo(() => {
@@ -3012,7 +3062,7 @@ export function TtmlCreator({
       const metadata = reviewMetadata(song, lyrics);
       const reviewEntries = withTrackMetadata(metadata, song);
       const binding = {
-        id: submission.id, uri, revision: submission.head_revision_id, submitterId,
+        id: submission.id, uri, revision: submission.head_revision_id, submitterId, songId: submission.song_id,
         baseline: toTtml(loaded, song, reviewEntries), ttml: submittedTtml, lyrics, lines: loaded, entries: reviewEntries,
       };
       flushDraft();
@@ -3203,10 +3253,14 @@ export function TtmlCreator({
   };
   const [submitting, setSubmitting] = useState(false);
   const submittable = !!track?.id && (!track.is_local || !!(here ? localIsrc : track.spotify?.isrc));
-  const submitLabel = revisionToResend ? "Resend for review" : "Submit to Lyssna";
+  const checkingSubmission = !!formatDialog?.forSubmit;
+  const submitLabel = checkingSubmission ? "Cancel formatting check" : revisionToResend ? "Resend for review" : "Submit to Lyssna";
   const unchangedRevision = !!revisionToResend && !!activeReview && reviewTtml === activeReview.baseline;
   const submissionTtml = () => revisionToResend ? saveReviewTtml() || ttml() : ttml();
+  const formatArtists = useMemo(() => track?.artists.map(artist => artist.name), [track]);
   const formatContext = {
+    title: track?.name,
+    artists: formatArtists,
     spotify: track?.is_local ? undefined : track?.id,
     isrc: track?.is_local && here ? localIsrc : track?.spotify?.isrc ?? appleOriginal?.isrc,
     submission: formatDialog?.forSubmit ? revisionToResend?.id : activeReview?.id ?? revisionToResend?.id,
@@ -3217,6 +3271,38 @@ export function TtmlCreator({
     [liveEnabled, lines, songMetadata, entries]);
   const liveFormat = useLiveFormatting(trackUri, formatRevision, liveTtml, formatContext, formatOptions,
     !!formatDialog || submitting);
+  const explicit = songMetadata?.spotifyFields?.some(field => field.key === "explicit" && field.values.includes("true"));
+  // A restored undo snapshot should stay restored. Never apply stale results
+  // to a newer draft, or automatically rewrite a disputed submission.
+  const corrected = useRef(new WeakSet<CreatorLine[]>());
+  const correctionPasses = useRef(new WeakMap<CreatorLine[], number>());
+  const applyFormatting = (report: FormatReport, options: FormatOptions) => {
+    if (!track || !songMetadata || lines !== linesRef.current || submitting || draftPreview || resettingSource) return;
+    const pick = report.needs_version && explicit && !options.content_version && !formatChoice;
+    const passes = correctionPasses.current.get(lines) ?? 0;
+    const fixes = passes < 3 && !textMode && !textLocked && !options.disputes?.length && !corrected.current.has(lines)
+      ? autoFix(lines, report, !done) : undefined;
+    if (fixes) {
+      corrected.current.add(lines);
+      setLines(fixes.lines);
+      if (linesRef.current !== lines) {
+        correctionPasses.current.set(linesRef.current, passes + 1);
+        notify(`Fixed ${fixes.fixed} formatting ${fixes.fixed === 1 ? "problem" : "problems"}. ${MODIFIER}+Z to undo.`);
+      }
+    }
+    const next = linesRef.current;
+    if (pick) setFormatChoice({ uri: track.uri, revision: formatRevision, lines: next,
+      options: { ...options, content_version: "explicit" } });
+    if (!formatDialog || (!pick && next === lines)) return;
+    // Check the exact corrected export again before allowing submission.
+    const xml = next === lines ? formatDialog.ttml : !done ? untimedFormatTtml(next) : toTtml(next, songMetadata, entries);
+    setFormatDialog({ ...formatDialog, lines: next, ttml: next !== lines && activeReview
+      ? reviewTtmlWithEdits(activeReview, next, entries, xml) : xml, report: undefined, pass: (formatDialog.pass ?? 0) + 1 });
+  };
+  useEffect(() => {
+    if (liveFormat.report && !working && !formatDialog && !typingInCreator())
+      applyFormatting(liveFormat.report, formatOptions ?? {});
+  }, [liveFormat.report, working, formatDialog, formatOptions, explicit, lines, textLocked]);
   const checkSubmission = () => {
     if (!track || submitting || formatDialog) return;
     setFormatDialog({ uri: track.uri, lines, ttml: submissionTtml(), forSubmit: true });
@@ -3453,6 +3539,7 @@ export function TtmlCreator({
 
   return (
     <section className={`ttml-creator${playbar?.wave ? " with-playbar" : ""}`} aria-label="TTML Creator"
+      data-liquid-glass={state.settings.liquid_glass || undefined}
       data-scaled={editorScale < 1 || undefined}
       style={{ zoom: editorScale, "--ttml-overlay-zoom": 1 / editorScale } as CSSProperties}>
       <header className="ttml-head">
@@ -3555,29 +3642,29 @@ export function TtmlCreator({
               </div>
             )}
           </span>}
-          {showShortcut("formatCheck") && <button disabled={!lines.length || textMode || submitting || resettingSource}
+          {showShortcut("formatCheck") && <button disabled={!lines.length || textMode || submitting || checkingSubmission || resettingSource}
             title={textMode ? "Finish editing text before checking formatting"
               : [liveFormat.status, "Check formatting (beta). Sends draft lyrics to Lyssna for formatting review."].filter(Boolean).join("\n")}
-            aria-label={`Check formatting (beta) ${liveFormat.status}`} onClick={() => setFormatDialog({
+            aria-label={`Check formatting (beta) ${liveFormat.status}`} onClick={event => setFormatDialog({
+              anchor: event.currentTarget.getBoundingClientRect(),
               uri: track.uri, lines, ttml: liveTtml || (!done ? untimedFormatTtml(lines) : saveReviewTtml() || ttml()),
-              report: liveFormat.report,
             })}>
             <ListChecks size={16} /><span className="ttml-label">Check</span>
             <span className="ttml-format-beta">Beta</span>{liveFormat.indicator}
           </button>}
           <button
-            onClick={checkSubmission}
+            onClick={checkingSubmission ? () => setFormatDialog(undefined) : checkSubmission}
             disabled={!done || (!revisionToResend && !submittable) || submitting || resettingSource ||
               unchangedRevision || textMode}
             aria-label={submitLabel}
-            aria-busy={submitting}
+            aria-busy={submitting || checkingSubmission}
             title={
-              textMode ? "Finish editing text before submitting" : revisionToResend ? "Check formatting before resending to the reviewer" : submittable
-                ? "Check formatting and confirm before submitting to Lyssna"
+              checkingSubmission ? submitLabel : textMode ? "Finish editing text before submitting" : revisionToResend ? "Check formatting before resending to the reviewer" : submittable
+                ? "Check formatting and submit to Lyssna"
                 : track.is_local ? "A local file needs an ISRC match before it can be submitted" : "Play a Spotify song to submit lyrics"
             }
           >
-            <Send size={15} />
+            {checkingSubmission ? <LoaderCircle size={15} className="ttml-format-spin" /> : <Send size={15} />}
             <span className="ttml-label">{submitLabel}</span>
           </button>
           <button
@@ -4577,13 +4664,14 @@ export function TtmlCreator({
       )}
       {menu && (
         <WordMenu
+          key={`${menu.kind}:${menu.at.line}:${menu.at.unit}:${menu.x}:${menu.y}`}
           x={menu.x}
           y={menu.y}
           groups={menu.kind === "section" ? [[
-            { label: "Select section", run: () => selectSection(menu.at.line) },
+            { icon: TextSelect, label: "Select section", run: () => selectSection(menu.at.line) },
             ...(!textLocked ? [
-              { label: "Edit section", run: () => editSection(menu.at.line) },
-              { label: "Remove section", run: () => setLines(setSection(lines, menu.at.line)) },
+              { icon: Pencil, label: "Edit section", run: () => editSection(menu.at.line) },
+              { icon: Eraser, label: "Remove section", run: () => setLines(setSection(lines, menu.at.line)) },
             ] : []),
           ]] : menu.kind === "line" ? lineMenuGroups(menu.at.line) : menuGroups(menu.at)}
           label={menu.kind === "section" ? "Section actions" : menu.kind === "line" ? "Line actions" : "Word actions"}
@@ -4591,11 +4679,17 @@ export function TtmlCreator({
         />
       )}
       {formatDialog?.uri === track.uri && formatDialog.lines === lines && <FormatReview
+        key={formatDialog.pass ?? 0}
+        songId={activeReview?.songId ?? (state.lyrics_uri === track.uri ? state.lyrics?.lyssna?.songId : undefined)}
+        run={liveFormat.run} invalidate={liveFormat.invalidate} artist={track.artists[0]?.name} anchor={formatDialog.anchor}
         onConfirm={formatDialog.forSubmit ? () => void submit() : undefined}
         action={revisionToResend ? "resend" : "submit"}
         ttml={formatDialog.ttml} lines={lines} initial={formatDialog.report} locked={textLocked || textMode}
         coverage={!done ? "untimed" : done < total ? "partial" : "complete"}
-        context={formatContext} onChecked={liveFormat.onChecked}
+        context={formatContext} onChecked={(xml, options, report) => {
+          liveFormat.onChecked(xml, options, report);
+          applyFormatting(report, options);
+        }}
         options={formatOptions ?? {}}
         onOptions={options => setFormatChoice({ uri: track.uri, revision: formatRevision, lines, options })}
         onClose={() => setFormatDialog(undefined)}
@@ -4603,12 +4697,10 @@ export function TtmlCreator({
           setFormatDialog(undefined);
           clearTimelineSelection();
           setTab("write");
-          if (replacement !== undefined) {
-            setLines(lines.map((row, i) => i !== line ? row : { ...row, units: row.units.map((word, j) =>
-              j === unit ? { ...word, text: replacement } : word) }));
-          }
+          if (replacement) setLines(lines.map((row, i) => i === line ? replacement : row));
           setCursor({ line, unit });
-          scrolledAt.current = Date.now();
+          clickedLine.current = undefined;
+          scrolledAt.current = Date.now() + 7000;
           window.requestAnimationFrame(() => centre(line, true, true));
         }} />}
       {reviewingGenius && reviewedChanges && <GeniusReview
@@ -4753,10 +4845,10 @@ export function TtmlCreator({
           }}
           timingAssistance={timingAssistance}
           onTimingAssistance={changeTimingAssistance}
-          showFixIngSplits={showFixIngSplits}
-          onShowFixIngSplits={on => {
-            setShowFixIngSplits(on);
-            writeStorage(SHOW_FIX_ING_SPLITS_KEY, on ? "1" : null);
+          showFixSplits={showFixSplits}
+          onShowFixSplits={on => {
+            setShowFixSplits(on);
+            writeStorage(SHOW_FIX_SPLITS_KEY, on ? "1" : null);
           }}
           keys={keys}
           onChange={changeKeys}

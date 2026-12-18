@@ -248,9 +248,16 @@
   margin: 0;
   font-size: 13px;
 }
-.review-preview-actions {
+.review-version-actions {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  column-gap: 10px;
+  gap: 6px;
+  max-width: 100%;
+}
+.review-version-actions .lyssna-dropdown {
+  width: 152px;
+  font-weight: 600;
 }
 .review-versions {
   display: grid;
@@ -261,20 +268,7 @@
 .review-versions > button {
   justify-self: start;
 }
-.review-versions select,
-.review-versions input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  color-scheme: dark;
-  background: #282828;
-  color: inherit;
-  border: 1px solid #ffffff30;
-  border-radius: 6px;
-  padding: 7px;
-  font: inherit;
-  font-size: 13px;
-}
+.review-versions .lyssna-dropdown { width: 100%; }
 .review-versions .review-diff li {
   padding: 0;
   border: 0;
@@ -359,6 +353,9 @@
 .review-thread-message + .review-thread-message {
   border-top: 1px solid #ffffff12;
 }
+.review-thread-content {
+  align-self: center;
+}
 .review-thread-avatar {
   position: relative;
   display: grid;
@@ -414,7 +411,7 @@
   position: fixed;
   inset: auto;
   margin: 0;
-  padding: 4px;
+  padding: 0;
   box-sizing: border-box;
   max-height: var(--popover-available-height);
   overflow: auto;
@@ -428,7 +425,6 @@
 .review-emoji li {
   list-style: none;
   padding: 5px 8px;
-  border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
@@ -440,7 +436,7 @@
   margin-inline-end: 8px;
 }
 .review-emoji li:is(:hover, [aria-selected="true"]) {
-  background: #ffffff18;
+  background: #ffffff21;
 }
 .review-reply {
   display: flex;
@@ -611,7 +607,7 @@
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   margin: 0;
-  padding: 4px;
+  padding: 0;
   border: 1px solid #ffffff24;
   border-radius: 8px;
   color: inherit;
@@ -622,8 +618,13 @@
   display: grid;
 }
 .review-options button {
+  border-radius: 0;
   background: transparent;
   text-align: left;
+}
+.review-options button:focus-visible {
+  outline: none;
+  background: #ffffff21;
 }
 .review-song {
   display: grid;

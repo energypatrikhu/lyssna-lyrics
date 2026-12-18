@@ -1,3 +1,4 @@
+import { Dropdown } from "./dropdown";
 import { dismissOnBackdrop } from "./backdrop";
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement, type ReactNode, type RefObject, type UIEventHandler } from "react";
 import {
@@ -160,7 +161,15 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
   const [resetQueued, setResetQueued] = useState(false);
   const [resetError, setResetError] = useState(false);
   const [exportingLog, setExportingLog] = useState(false);
-  const [notice, setNotice] = useState<Feedback>();
+  const [notice, setNotice] = useState<Feedback & { temporary?: boolean }>();
+  const playlistNotice = useCallback((feedback?: Feedback) => {
+    setNotice(feedback ? { ...feedback, temporary: true } : undefined);
+  }, []);
+  useEffect(() => {
+    if (!notice?.temporary) return;
+    const timer = window.setTimeout(() => setNotice(current => current === notice ? undefined : current), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [marker, setMarker] = useState<{ left: number; width: number }>();
   const modal = useRef<HTMLDialogElement>(null);
   const resetDialog = useRef<HTMLDialogElement>(null);
@@ -271,6 +280,7 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
     if (!submenu) return;
     function onEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      if (event.composedPath().some(node => (node as Element).matches?.('[role="combobox"][aria-expanded="true"]'))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       back();
@@ -491,12 +501,12 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
       <SettingRow key="lyrics_prefer_apple_word_sync" label="Apple Music word sync"
         help="Off hides the alternate sync notice. Prefer Community shows the notice when both syncs are available. Prefer Apple also gives Apple Music priority when both sources have word sync."
         keywords="prefer apple word sync music lyssna community availability source priority switch">
-        <select className="settings-select" aria-label="Apple Music word sync" value={settings.lyrics_apple_sync_preference}
-          onChange={event => change({ lyrics_apple_sync_preference: event.target.value as Settings["lyrics_apple_sync_preference"] })}>
+        <Dropdown className="settings-select" aria-label="Apple Music word sync" value={settings.lyrics_apple_sync_preference}
+          onChange={choice => change({ lyrics_apple_sync_preference: choice as Settings["lyrics_apple_sync_preference"] })}>
           <option value="off">Off</option>
           <option value="community">Prefer Community</option>
           <option value="apple">Prefer Apple</option>
-        </select>
+        </Dropdown>
       </SettingRow>,
       <SettingRow key="ttml-library" label="Browse TTML Database" help="Open your saved lyrics." keywords="local lyrics download remove">
         {submenuButton("library", "Browse")}
@@ -506,10 +516,10 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
       <SettingRow key="lyrics_cache_button" label="Lyrics View Cache Button" help="Choose what the refresh button does in the lyrics toolbar."
         keywords="cache-action refresh clear reload">
         <div className="settings-actions">
-          <select className="settings-select" aria-label="Lyrics cache button action" value={settings.lyrics_cache_action}
-            onChange={(event) => change({ lyrics_cache_action: event.target.value as Settings["lyrics_cache_action"] })}>
+          <Dropdown className="settings-select" aria-label="Lyrics cache button action" value={settings.lyrics_cache_action}
+            onChange={choice => change({ lyrics_cache_action: choice as Settings["lyrics_cache_action"] })}>
             <option value="song">Clear current song</option><option value="reload">Reload current song</option><option value="all">Clear Lyssna cache</option>
-          </select>
+          </Dropdown>
           <Toggle label="Show lyrics cache button" checked={settings.lyrics_cache_button}
             onChange={(lyrics_cache_button) => change({ lyrics_cache_button })} />
         </div>
@@ -538,13 +548,13 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
         help="On records while you share Spotify audio on this computer. Prompt also asks you to share at startup. Recording stops if you switch devices. TTML Creator shows saved audio progress even when Auto Record is off."
         keywords="automatic recording capture audio spectrogram startup"
         unavailable={settings.ttml_creator ? undefined : "Turn on TTML Creator first."}>
-        <select className="settings-select" aria-label="Auto Record" disabled={!settings.ttml_creator}
+        <Dropdown className="settings-select" aria-label="Auto Record" disabled={!settings.ttml_creator}
           value={!settings.auto_record ? "off" : settings.auto_record_prompt ? "prompt" : "on"}
-          onChange={({ currentTarget: { value } }) => change({ auto_record: value !== "off", auto_record_prompt: value === "prompt" })}>
+          onChange={value => change({ auto_record: value !== "off", auto_record_prompt: value === "prompt" })}>
           <option value="off">Off</option>
           <option value="on">On</option>
           <option value="prompt">Prompt</option>
-        </select>
+        </Dropdown>
       </SettingRow>,
       (settings.ttml_creator || searching) && !usesMeasuredSpotifyVolume(view) &&
         <SettingRow key="saved_audio_gain_db" label="Saved audio gain"
@@ -615,6 +625,14 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
   ];
   const hiddenRows = new Map<string, ReactElement<ComponentProps<typeof SettingRow>>>();
   const unreadByCategory = new Map<Tab, string[]>();
+  const badgeMenuFor = (category: Tab) => unreadByCategory.has(category) ? (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    const { left, bottom } = trigger.getBoundingClientRect();
+    const hasPointer = event.clientX !== 0 || event.clientY !== 0;
+    setBadgeMenu({ category, trigger, x: hasPointer ? event.clientX : left, y: hasPointer ? event.clientY : bottom });
+  } : undefined;
   function addCategoryBadges(category: Tab, ids: readonly string[]) {
     const unread = ids.filter(id => badges.has(id));
     if (!unread.length) return;
@@ -622,9 +640,10 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
     if (current) current.push(...unread);
     else unreadByCategory.set(category, unread);
   }
+  if (profile?.id) addCategoryBadges("Account", ["submission-playlist", "submission-playlist-order", "submission-playlist-minor", "submission-playlist-schedule"]);
   if (!creatorSections) {
     addCategoryBadges("Sources", sourceIds.map(id => `source:${id}`));
-    addCategoryBadges("Spotify Tweaks", [performanceSettingsEntry, ...submenuBadgeIds(performanceSettingsEntry)]);
+    addCategoryBadges("Spotify Tweaks", ["restoreOldShareMenu", performanceSettingsEntry, ...submenuBadgeIds(performanceSettingsEntry)]);
   }
   for (const section of sections) {
     const [category] = section;
@@ -701,6 +720,8 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
         {!submenu && <div className="lyrics-settings-head-actions">
           {tab === "Controls" && controlsAction}
           <button id={tabId("Account")} type="button" className="lyrics-settings-account"
+            data-unread-settings={unreadByCategory.has("Account") || undefined}
+            onContextMenu={badgeMenuFor("Account")}
             aria-label={profile ? `Account settings for ${profile.username}` : account.signedIn ? "Account settings" : "Sign in to Lyssna"}
             aria-pressed={tab === "Account" && !searching} aria-controls={contentId}
             onClick={() => select("Account", !account.signedIn && options.lyssnaSignIn === true)}>
@@ -723,14 +744,7 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
           data-unread-settings={unreadByCategory.has(label) || undefined}
           id={tabId(label)} aria-controls={contentId}
           tabIndex={(!searching && tab === label) || ((searching || tab === "Account") && index === 0) ? 0 : -1}
-          onContextMenu={unreadByCategory.has(label) ? (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const trigger = event.currentTarget;
-            const { left, bottom } = trigger.getBoundingClientRect();
-            const hasPointer = event.clientX !== 0 || event.clientY !== 0;
-            setBadgeMenu({ category: label, trigger, x: hasPointer ? event.clientX : left, y: hasPointer ? event.clientY : bottom });
-          } : undefined}
+          onContextMenu={badgeMenuFor(label)}
           onClick={() => select(label)} onKeyDown={(event) => {
             let next: number;
             if (event.key === "Home") next = 0;
@@ -788,14 +802,13 @@ export function SettingsPanel({ host, settings, change, close, options, track, v
             role={searching ? "region" : "tabpanel"}
             aria-label={searching ? "Search results" : undefined} aria-labelledby={searching ? undefined : tabId(tab)}>
             {searching && <SettingsSection category="Settings" title="Account" icon={UserRound}>
-              <SettingRow label="Lyssna account" keywords="profile sign in login sign out reviewer moderator admin staff access">
+              <SettingRow label="Lyssna account" keywords="profile sign in login sign out reviewer moderator admin staff access submissions playlist cover order sort refresh minor contributions">
                 <button type="button" className="pill outline" onClick={() => select("Account")}>Open account</button>
               </SettingRow>
             </SettingsSection>}
-            {!searching && tab === "Account" && <SettingsSection category="Settings" title="Account" icon={UserRound}>
-              <AccountSettings ready={options.lyssnaSignIn === true} host={host} track={track}
-                consumeSignInRequest={signInRequested ? consumeSignInRequest : undefined} {...account} />
-            </SettingsSection>}
+            {!searching && tab === "Account" &&
+              <AccountSettings ready={options.lyssnaSignIn === true} host={host} track={track} playlistNotice={playlistNotice}
+                consumeSignInRequest={signInRequested ? consumeSignInRequest : undefined} {...account} />}
             {sections.filter(([key]) => searching || key === tab).map(([key, title, icon, rows, columns]) => (
               <SettingsSection key={`${key}-${title}`} category={key} title={title} icon={icon} columns={columns}>{rows}</SettingsSection>
             ))}
