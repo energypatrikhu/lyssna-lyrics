@@ -5,7 +5,7 @@ export interface Word {
   text: string;
   /** Timing estimated by experimental word sync, not authored. */
   estimated?: boolean;
-  sung_by?: "first" | "second" | "third";
+  sung_by?: "first" | "second" | "third" | `voice-${number}`;
 }
 export interface Line {
   start_ms: number;
@@ -22,9 +22,10 @@ export interface Line {
   words: Word[];
   background: boolean;
   opposite: boolean;
-  sung_by?: "second" | "third";
+  sung_by?: Exclude<Word["sung_by"], "first">;
   section?: string;
   section_singer?: string;
+  voiceColors?: Record<string, string>;
   /** Position in the source TTML, before sorting by playback time. */
   ttmlIndex?: number;
 }
@@ -42,6 +43,7 @@ export interface LyssnaReviewer {
   username: string;
   avatar_url?: string;
   approvals: number;
+  reviews?: number;
 }
 export interface AppleOriginal {
   apple_id: string;
@@ -75,6 +77,8 @@ export interface Lyrics {
   estimated_words?: boolean;
   /** Merged Apple Music words were split by experimental word sync. */
   split_words?: boolean;
+  /** Playback added syllables within existing word timings. */
+  syllable_splits?: boolean;
   /** Line boundaries were estimated from static text and track duration. */
   estimated_lines?: boolean;
 }

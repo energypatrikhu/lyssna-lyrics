@@ -91,29 +91,104 @@ function dictionarySplit(word: string): string[] | null {
 }
 
 export type LearnedSplits = Record<string, number[]>;
+export const SPLITS_KEY = "lyssna.ttml-splits";
+
+export function readLearnedSplits(): LearnedSplits {
+  try {
+    return JSON.parse(localStorage.getItem(SPLITS_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
 
 export const learnedKey = (text: string) =>
   core(text).word.normalize("NFC").toLowerCase();
 
+type Timing = { start?: number; end?: number };
+const MIN_PIECE_MS = 120;
+export const MIN_SPLIT_MS = MIN_PIECE_MS * 2;
+function pieceLimit(timing?: Timing) {
+  if (timing?.start === undefined || timing.end === undefined) return Infinity;
+  return Math.floor((timing.end - timing.start) / MIN_PIECE_MS);
+}
+
+/** Choose existing boundaries near evenly spaced positions, ignoring
+ * surrounding punctuation and reserving enough cuts for later pieces. */
+export function fitSplitToTiming(text: string, offsets: number[], timing: Timing) {
+  const pieces = pieceLimit(timing);
+  if (pieces < 2) return [];
+  if (pieces > offsets.length) return offsets;
+  const { start, end, chars } = core(text);
+  const kept: number[] = [];
+  let next = 0;
+  for (let i = 1; i < pieces; i++) {
+    const target = start + (end - start) * i / pieces;
+    const limit = offsets.length - (pieces - i);
+    let best = next;
+    let score = Infinity;
+    for (let j = next; j <= limit; j++) {
+      const at = offsets[j];
+      const distance = Math.abs(at - target) - (chars[at - 1] === "-" ? 2 : 0);
+      if (distance < score) {
+        best = j;
+        score = distance;
+      }
+    }
+    kept.push(offsets[best]);
+    next = best + 1;
+  }
+  return kept;
+}
+
 /** Split offsets for `text`, counted in characters of the whole token. */
-export function suggestSplit(text: string, learned: LearnedSplits): number[] {
+export function suggestSplit(text: string, learned: LearnedSplits, timing?: Timing): number[] {
+  if (pieceLimit(timing) < 2) return [];
   const { start, end, word } = core(text);
   if (!word) return [];
   const remembered = learned[learnedKey(text)];
-  const inner = remembered
+  const inner = Array.isArray(remembered)
     ? remembered.filter((at) => at > 0 && at < end - start)
     : HYPHENATED.test(word)
       ? hyphenSplit(word)
       : syllableSplit(word);
-  return inner.map((at) => at + start);
+  const offsets = inner.map((at) => at + start);
+  return timing ? fitSplitToTiming(text, offsets, timing) : offsets;
 }
 
-const HYPHENATED = /^[\p{L}’']+(?:-[\p{L}’']+)+$/u;
+const HYPHENATED = /^[\p{L}\d’']+(?:-[\p{L}\d’']+)+$/u;
+
+// Keep punctuation and plural endings with the preceding letter (O./G.'s).
+// Capitals alone are ambiguous in lyrics, so only infer undotted initials
+// for consonant clusters. Use the dictionary for OG, VIP, DNA, etc.
+function initialCuts(word: string): number[] | undefined {
+  const base = word.replace(/(?:\.?['’][sS]|(?<=[A-Z\d])s)$/, "");
+  if (/^[a-z](?:\.[a-z])+$/i.test(base))
+    return Array.from({ length: (base.length - 1) / 2 }, (_, i) => 2 * (i + 1));
+
+  if (!/^[a-z\d]+$/i.test(base)) return;
+  const letters = base.replace(/\d+/g, "");
+  if (!/^[a-z]{1,8}$/i.test(letters)) return;
+  if (letters.length > 1) {
+    const known = dictionarySplit(letters);
+    if (known) {
+      if (known.length !== letters.length) return;
+    } else if (!/^[B-DF-HJ-NP-TV-XZ]{2,6}$/.test(letters) || /^(?:SH+|HM+|MM+|PS+T|ZZ+)$/.test(letters)) {
+      return;
+    }
+  }
+  // One number group per beat, e.g. 24/K, M/P/3 and B/2/B.
+  return boundariesFromParts(base.match(/\d+|[a-z]/gi) ?? []);
+}
 
 function syllableSplit(word: string) {
-  return /^[\p{L}’']+$/u.test(word) && /[a-z]/i.test(word)
-    ? boundariesFromParts(dictionarySplit(word) ?? speechSplit(word))
-    : [];
+  if (!/[a-z]/i.test(word)) return [];
+  const known = dictionarySplit(word);
+  if (known) return boundariesFromParts(known);
+  if (/[A-Z\d.]/.test(word)) {
+    const initials = initialCuts(word);
+    if (initials) return initials;
+  }
+  return /^[\p{L}’']+$/u.test(word) ? boundariesFromParts(speechSplit(word)) : [];
 }
 
 /** After each hyphen, then within each part, so "twen-ty-one" falls out. */

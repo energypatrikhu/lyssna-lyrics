@@ -212,6 +212,12 @@ export function CreatorSettingsDialog({
   autoDetectBpm,
   onAutoDetectBpm,
   predictAfterPause,
+  suggestDuet,
+  onSuggestDuet,
+  autoSplit,
+  onAutoSplit,
+  learnedCount,
+  onForgetSplits,
   onPredictAfterPause,
   replayOnDoubleClick,
   onReplayOnDoubleClick,
@@ -234,6 +240,12 @@ export function CreatorSettingsDialog({
   autoDetectBpm: boolean;
   onAutoDetectBpm: (on: boolean) => void;
   predictAfterPause: boolean;
+  suggestDuet: boolean;
+  onSuggestDuet: (on: boolean) => void;
+  autoSplit: boolean;
+  onAutoSplit: (on: boolean) => void;
+  learnedCount: number;
+  onForgetSplits: () => void;
   onPredictAfterPause: (on: boolean) => void;
   replayOnDoubleClick: boolean;
   onReplayOnDoubleClick: (on: boolean) => void;
@@ -247,6 +259,7 @@ export function CreatorSettingsDialog({
 }) {
   const { view: window } = useCreatorEnvironment();
   const [listening, setListening] = useState<KeyAction | null>(null);
+  const [confirmForget, setConfirmForget] = useState(false);
   useEffect(() => {
     if (!listening) return;
     const onKey = (event: KeyboardEvent) => {
@@ -303,7 +316,30 @@ export function CreatorSettingsDialog({
         <CreatorRomanizationSelect mode={romanizationMode} onChange={onRomanizationMode} disabled={romanizationDisabled} />
       </SettingRow>,
     ]],
+    ["Settings", "Vocals", Languages, [
+      <SettingRow key="creator-suggest-duet" label="Use suggested Duet" keywords="singers Genius Spotify artists"
+        help="Switch sides when the lead singer changes. The first Spotify artist always stays on the main side. Background vocals follow the lead.">
+        <Toggle label="Use suggested Duet" checked={suggestDuet} onChange={onSuggestDuet} />
+      </SettingRow>,
+    ]],
     ["Settings", "Timing", Timer, [
+      <SettingRow key="creator-auto-split" label="Auto-split new drafts" keywords="syllables automatic segment words"
+        help="Split words into syllables when starting a new draft. Very fast words stay whole. Saved drafts and existing splits are preserved.">
+        <Toggle label="Auto-split new drafts" checked={autoSplit} onChange={onAutoSplit} />
+      </SettingRow>,
+      <SettingRow key="creator-forget-splits" label="Remembered splits" keywords="forget all splits clear reset saved syllables dictionary"
+        help={confirmForget
+          ? `Forget saved splits for all ${learnedCount} words on this device? This cannot be undone. Existing drafts stay unchanged.`
+          : `${learnedCount} saved ${learnedCount === 1 ? "word" : "words"} on this device. Forgetting splits restores default suggestions in Creator and playback.`}>
+        {confirmForget ? <>
+          <button type="button" className="pill outline" onClick={() => setConfirmForget(false)}>Cancel</button>
+          <button type="button" className="pill outline" onClick={() => {
+            setConfirmForget(false);
+            onForgetSplits();
+          }}>Confirm</button>
+        </> : <button type="button" className="pill outline" disabled={!learnedCount}
+          onClick={() => setConfirmForget(true)}>Forget all splits</button>}
+      </SettingRow>,
       <SettingRow key="auto-detect-bpm" label={autoDetectBpmLabel}
         help="Show a beat grid when Creator finds a tempo for the song.">
         <Toggle label={autoDetectBpmLabel} checked={autoDetectBpm} onChange={onAutoDetectBpm} />

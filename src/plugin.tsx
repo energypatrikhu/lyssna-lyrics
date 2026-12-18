@@ -300,8 +300,10 @@ function useRenderedLyrics(lyrics: Lyrics | undefined, trackId: string | undefin
   }, [host, trackId, analyse]);
   const analysisForTrack = analysis?.trackId === trackId ? analysis?.data : undefined;
   const translated = useTranslatedLyrics(lyrics, settings.lyrics_translations, submittedLyrics);
-  const timedLyrics = useMemo(() => displayLyrics(translated, estimateTiming, duration, analysisForTrack),
-    [translated, estimateTiming, duration, analysisForTrack]);
+  const syllables = !settings.experimental_word_sync || !settings.estimate_syllables ? "off"
+    : settings.split_existing_words ? "all" : "estimated";
+  const timedLyrics = useMemo(() => displayLyrics(translated, estimateTiming, duration, analysisForTrack, syllables),
+    [translated, estimateTiming, duration, analysisForTrack, syllables]);
   return filterWords(useLyricLanguageDisplay(timedLyrics, settings, romanizationBelow),
     settings.lyrics_word_filter);
 }
@@ -420,6 +422,7 @@ function TrackLyrics({ track, host, playing, settings, compact = false, view = w
   const appleEnabled = lyrics?.source !== "TTML Creator" && !settings.lyrics_sources_disabled.includes("apple");
   useEffect(() => {
     if (waiting || !lyrics?.lines.length || lyrics.songwriters?.length) return;
+    if (lyrics.source === "TTML Creator" && lyrics.songwriters) return;
     let active = true;
     void readMissingSongwriters(track, duration, lyrics, host, appleEnabled).then((names) => {
       if (active && names?.length) setExtraWriters({ trackId: track.id, lyrics, appleEnabled, names });
@@ -879,7 +882,8 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
     editorDraft.submission.id === review.submission.id && editorDraft.submission.revision === review.submission.revision
     ? editorDraft : undefined;
   const editedReviewLines = currentReviewDraft?.submission.changed ? currentReviewDraft.lines : undefined;
-  const editedReview = useMemo(() => editedReviewLines && toLyrics(editedReviewLines), [editedReviewLines]);
+  const reviewWriters = currentReviewDraft?.songwriters;
+  const editedReview = useMemo(() => editedReviewLines && toLyrics(editedReviewLines, reviewWriters), [editedReviewLines, reviewWriters]);
   const reviewLyrics = editedReview?.lines.length ? editedReview : review?.lyrics;
   const submittedLyrics = review?.lyrics ?? draftSubmission;
   const preview = reviewLyrics ?? savedPreview;

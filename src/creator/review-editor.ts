@@ -23,7 +23,9 @@ export function matchesReview(revision: ReviewRevision | undefined, submission: 
 }
 
 export type ReviewDraft = {
+  format?: import("./format-check").FormatOptions;
   uri: string;
+  songwriters?: string[];
   lines: CreatorLine[];
   open: boolean;
   ready: boolean;
@@ -92,7 +94,7 @@ export function applySongDraftToReview(submitted: CreatorLine[], draft: CreatorL
     if (!original) return;
     const units = reviewUnits(original.units, line.units);
     if (!units) return;
-    lines.push({ ...original, units, ...(useDraftSections && { part: line.part, singer: line.singer }), sungBy: line.sungBy,
+    lines.push({ ...original, units, ...(useDraftSections && { part: line.part, singer: line.singer, voiceColors: line.voiceColors }), sungBy: line.sungBy,
       background: line.background, opposite: line.opposite });
   }
   if (row === submitted.length) return lines;

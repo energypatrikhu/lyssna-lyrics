@@ -177,12 +177,27 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
           "Inline shows translations below the lyrics. Replace shows the translation as the main line. Online lyrics can use Google Translate.",
           "translation translate language",
         ),
-        flag(
-          "experimental_word_sync",
-          "Experimental word sync",
-          "Estimate word timing for line-synced or plain lyrics. Timing may be off.",
-          "word timing estimate",
-        ),
+        <SettingRow key="experimental_word_sync" label="Experimental word sync"
+          help="Estimate timing for line-synced or plain lyrics. Syllables uses TTML Creator's split guide for Spotify, LRCLIB, Apple Music and lrc.red."
+          keywords="word timing estimate split syllables">
+          <select className="settings-select" aria-label="Experimental word sync"
+            value={!settings.experimental_word_sync ? "off" : settings.estimate_syllables ? "syllables" : "words"}
+            onChange={event => {
+              const mode = event.currentTarget.value;
+              onSettings(mode === "off" ? { experimental_word_sync: false }
+                : { experimental_word_sync: true, estimate_syllables: mode === "syllables" });
+            }}>
+            <option value="off">Off</option>
+            <option value="words">Words</option>
+            <option value="syllables">Syllables</option>
+          </select>
+        </SettingRow>,
+        (settings.experimental_word_sync && settings.estimate_syllables || searching) ? flag(
+          "split_existing_words",
+          "Auto split syllables on existing word syncs",
+          "Split Apple Music, lrc.red and LRCLIB word syncs during playback. Lyssna and Unison syncs keep their original syllables.",
+          "experimental word sync syllables",
+        ) : null,
         flag(
           "lyrics_simple",
           "Simple lyrics mode",
@@ -274,7 +289,7 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
           "hover highlight",
         ),
         <SettingRow key="lyrics_sections" label="Sections and singers"
-          help='"Only colors" hides headings and names.'
+          help='"Only colors" hides headings and names. Choose custom singer colors in TTML Creator by opening a section heading.'
           keywords="song sections singers artists chorus verse glow colors"
         >
           <select className="settings-select section-display-select" aria-label="Sections and singers" value={settings.lyrics_section_display}

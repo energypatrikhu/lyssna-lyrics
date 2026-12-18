@@ -1,5 +1,6 @@
 import { ConvertLineLyricsToExperimentalWordSync, ConvertStaticLyricsToExperimentalWordSync, ExtractBracketBackgroundVocals, RepairAppleMusicWordSync, type AudioAnalysisData } from "./experimental-word-sync";
 import type { Line, Lyrics, Word } from "./lyssna/types";
+import { cutAt, fitSplitToTiming, MIN_SPLIT_MS, readLearnedSplits, suggestSplit } from "./creator/ttml-syllables";
 
 type Syllable = { Text: string; StartTime: number; EndTime: number; IsPartOfWord: boolean; TransliteratedText?: string; estimated?: boolean; sung_by?: Word["sung_by"] };
 type Vocal = { StartTime: number; EndTime: number; Syllables: Syllable[]; TranslatedText?: string; original?: Line };
@@ -32,6 +33,44 @@ function wordTimedInput(lyrics: Lyrics) {
   return groups;
 }
 
+// Reuse suggestions across repeated choruses, but fit each occurrence to its own timing.
+function splitPlaybackWords(lyrics: Lyrics): Lyrics {
+  const learned = readLearnedSplits();
+  const cache = new Map<string, number[]>();
+  function split(word: Word, index: number, words: Word[]): Word | Word[] {
+    const { start_ms: start, end_ms: end } = word;
+    if (word.romanization || !(end - start >= MIN_SPLIT_MS) || !/[a-z]/i.test(word.text)) return word;
+    // Spaces can belong to either neighbour. Leave already joined syllables intact.
+    if (index && !/\s$/.test(words[index - 1].text) && !/^\s/.test(word.text)) return word;
+    if (index + 1 < words.length && !/\s$/.test(word.text) && !/^\s/.test(words[index + 1].text)) return word;
+    const text = word.text.trim();
+    let cuts = cache.get(text);
+    if (!cuts) {
+      cuts = suggestSplit(text, learned);
+      cache.set(text, cuts);
+    }
+    if (!cuts.length) return word;
+    const parts = cutAt(text, fitSplitToTiming(text, cuts, { start, end }));
+    if (parts.length < 2) return word;
+    const offset = word.text.indexOf(text);
+    parts[0] = word.text.slice(0, offset) + parts[0];
+    parts[parts.length - 1] += word.text.slice(offset + text.length);
+    const boundary = (i: number) => start + Math.round((end - start) * i / parts.length);
+    return parts.map((part, i) => ({
+      ...word, text: part, start_ms: boundary(i), end_ms: boundary(i + 1),
+    }));
+  }
+  let changed = false;
+  const lines = lyrics.lines.map(line => {
+    if (!line.words.length || line.romanization_words?.length) return line;
+    const words = line.words.flatMap(split);
+    if (words.length === line.words.length) return line;
+    changed = true;
+    return { ...line, words };
+  });
+  return changed ? { ...lyrics, lines, syllable_splits: !lyrics.estimated_words } : lyrics;
+}
+
 function normalizedOutput(result: TimingResult) {
   const estimated = !!result.experimentalWordSync;
   function lineFrom(vocal: Vocal, opposite: boolean, background: boolean): Line {
@@ -49,7 +88,8 @@ function normalizedOutput(result: TimingResult) {
     const translation = vocal.TranslatedText ?? (estimated ? "" : original?.translation ?? "");
     return { text: text || original?.text || "", words: result.lineTimingOnly ? [] : words, background: background || !!original?.background, opposite,
       start_ms: start, end_ms: Math.round(vocal.EndTime * 1_000),
-      section: original?.section, section_singer: original?.section_singer, sung_by: original?.sung_by, ttmlIndex: original?.ttmlIndex,
+      section: original?.section, section_singer: original?.section_singer, voiceColors: original?.voiceColors,
+      sung_by: original?.sung_by, ttmlIndex: original?.ttmlIndex,
       translation, ...(translation === original?.translation && original.translation_words && { translation_words: original.translation_words }),
       romanization: hasWordReading ? words.map((word) => word.romanization ?? word.text).join("") : text === original?.text ? original.romanization : "" };
   }
@@ -59,7 +99,8 @@ function normalizedOutput(result: TimingResult) {
   ]).filter((line) => line.text) ?? [];
 }
 
-export function displayLyrics(lyrics: Lyrics | undefined, wordSync: boolean, duration: number, analysis?: AudioAnalysisData) {
+export function displayLyrics(lyrics: Lyrics | undefined, wordSync: boolean, duration: number, analysis?: AudioAnalysisData,
+  syllables: "off" | "estimated" | "all" = "off") {
   if (!lyrics) return;
   const estimate = wordSync && needsWordSync(lyrics, duration);
   const apple = lyrics.source.startsWith("Apple Music");
@@ -79,5 +120,11 @@ export function displayLyrics(lyrics: Lyrics | undefined, wordSync: boolean, dur
           lyrics.lines.reduce((sum, line) => sum + line.words.length, 0) };
     }
   }
+  // Apple Music can carry Lyssna attribution. Opt providers in by source so
+  // Lyssna, Unison, local drafts and new providers keep their own boundaries.
+  const eligible = apple || brackets || lyrics.source === "LRCLIB" || (lyrics.source === "Spotify" && lyrics.estimated_words);
+  if (eligible && lyrics.synced && !lyrics.instrumental &&
+      (syllables === "all" || (syllables === "estimated" && lyrics.estimated_words)))
+    return splitPlaybackWords(lyrics);
   return lyrics;
 }

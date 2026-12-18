@@ -18,6 +18,7 @@ import {
 } from "react";
 import {
   ChevronDown,
+  ListChecks,
   Copy,
   Download,
   Eye,
@@ -45,7 +46,7 @@ import {
   X,
 } from "lucide-react";
 import { readHiddenShortcuts, shortcutKey, type Shortcut } from "./creator-shortcuts";
-import { IS_MAC, MODIFIER, useCreatorClock, useCreatorEnvironment, useCreatorTick } from "./environment";
+import { IS_MAC, MODIFIER, useCreatorClock, useCreatorEnvironment, useCreatorMenuDismiss, useCreatorTick } from "./environment";
 import type { Host } from "../host";
 import { diagnosticLoggingEnabled, logCreatorTiming, type DiagnosticFields } from "../diagnostics";
 import type { CreatorState } from "./types";
@@ -54,6 +55,8 @@ import { readCreatorSongwriters } from "./current-lyrics";
 import { creatorSpotifyTrack, creatorTrackMeta, readCreatorTrackMetadata } from "./track-metadata";
 import { parseLocalTtml } from "../local-lyrics";
 import type { SubmissionFeedback } from "../lyssna-submission";
+import { FormatReview, useLiveFormatting } from "./format-review";
+import { FormatFailure, type FormatOptions, type FormatReport } from "./format-check";
 import { applySongDraftToReview, matchesReview, resumeReviewLines, reviewMetadata, reviewTtmlWithEdits, useReviewComments, type ReviewEditor, type ReviewRevision } from "./review-editor";
 import { matchingReviewLines, matchingWordQuote, type ReviewQuoteWord } from "./review-quotes";
 import { resendSync } from "./submission-feedback";
@@ -66,7 +69,10 @@ import {
 } from "./ttml-working";
 import { TOUR_KEY, TtmlTour } from "./ttml-tour";
 import { OffsetCalibration } from "./ttml-offset-calibration";
-import { normalizeSongPart, songPartKey } from "./song-parts";
+import { normalizeSongPart, songPartKey, voicesOf } from "./song-parts";
+import { boxColor, SectionSingers, type SingerBox } from "./section-singers";
+import { applyVoicePalette, voiceKey, voicePalette } from "./voice-palette";
+import { dismissOnBackdrop } from "../backdrop";
 import { SuggestionInput } from "../suggestion-input";
 import {
   type CreatorLine,
@@ -77,7 +83,9 @@ import {
   AUTHOR_KEYS,
   defaultMetadata,
   withTrackMetadata,
+  songwriterNames,
   applyGeniusLyrics,
+  fillGeniusTranslations,
   applySections,
   type GeniusKind,
   addMissing,
@@ -93,6 +101,7 @@ import {
   duplicateLine,
   duetsFromSingers,
   editUnit,
+  untimedFormatTtml,
   appendWords,
   fileName,
   formatTime,
@@ -169,6 +178,7 @@ import {
   unknownSections,
 } from "./ttml-creator-model";
 import { romanizeLyrics } from "../lyssna/romanization";
+import { hasLyssnaSession, lyssnaAccountRequest } from "../lyssna-account";
 import type { LanguageMode } from "../lyssna/language-mode";
 import { creatorRomanizationKey, sameCreatorText, useCreatorRomanization } from "./romanization-view";
 import { resolveSongVoices } from "../lyssna/voice-colors";
@@ -223,7 +233,7 @@ import {
   savedLabel,
   writeDraft,
 } from "./ttml-saves";
-import { type LearnedSplits, cutAt, suggestSplit } from "./ttml-syllables";
+import { SPLITS_KEY, cutAt, fitSplitToTiming, readLearnedSplits, suggestSplit } from "./ttml-syllables";
 import {
   type MenuAction,
   type SplitChoice,
@@ -244,23 +254,52 @@ function geniusLookup(title: string, artist: string) {
   return url;
 }
 
-async function getGeniusText(title: string, artist: string) {
-  const response = await fetch(geniusLookup(title, artist), { credentials: "omit", signal: AbortSignal.timeout(12_000) });
+async function getGeniusText(title: string, artist: string, romanized = false) {
+  const query = new URLSearchParams({ title, artist, romanized: romanized ? "1" : "0" });
+  const signed = hasLyssnaSession() ? await lyssnaAccountRequest(`/v1/genius/lyrics?${query}`).catch(() => undefined) : undefined;
+  if (signed?.status === 429) throw new Error("Genius rate limit reached.");
+  const response = signed?.ok ? signed : await fetch(romanized
+    ? geniusLookup(`${title} (Romanized)`, "Genius Romanizations") : geniusLookup(title, artist),
+    { credentials: "omit", signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error("Genius lyrics unavailable");
   const { text } = await response.json() as { text?: unknown };
   if (typeof text !== "string" || !text.trim()) throw new Error("Genius lyrics missing");
   return text;
 }
+async function alignGeniusLyrics(lines: CreatorLine[], genius: string) {
+  if (!hasLyssnaSession()) return applyGeniusLyrics(lines, genius);
+  const response = await lyssnaAccountRequest("/v1/genius/align", {
+    mode: "lyrics", genius_text: genius,
+    lines: lines.map(({ units, sungBy, lineTiming, ...line }) => ({
+      ...line, sung_by: sungBy, line_timing: lineTiming,
+      units: units.map(({ sungBy, explicitSpace, ...unit }) => ({ ...unit, sung_by: sungBy, explicit_space: explicitSpace })),
+    })),
+  });
+  if (!response?.ok) return applyGeniusLyrics(lines, genius);
+  type Unit = CreatorLine["units"][number] & { sung_by?: string; explicit_space?: boolean };
+  type Line = Omit<CreatorLine, "units"> & { units: Unit[]; sung_by?: string; line_timing?: CreatorLine["lineTiming"] };
+  const proposal: { changed: boolean; lines: Line[] } = await response.json();
+  if (!proposal.changed) return;
+  const original = lines.flatMap(line => line.units);
+  const proposed = proposal.lines.flatMap(line => line.units);
+  if (!proposal.lines.length || original.length !== proposed.length || original.some((unit, i) =>
+    unit.start !== proposed[i].start || unit.end !== proposed[i].end)) return applyGeniusLyrics(lines, genius);
+  return proposal.lines.map(({ units, sung_by, line_timing, ...line }) => ({
+    ...line, background: !!line.background, opposite: !!line.opposite, sungBy: sung_by, lineTiming: line_timing,
+    units: units.map(({ sung_by, explicit_space, ...unit }) => ({ ...unit, sungBy: sung_by, explicitSpace: explicit_space })),
+  }));
+}
 const MAX_SPEED = 1.5;
 const clampSpeed = (value: number) =>
   Math.min(MAX_SPEED, Math.max(MIN_SPEED, Math.round(value * 20) / 20));
-const SPLITS_KEY = "lyssna.ttml-splits";
+const AUTO_SPLIT_KEY = "lyssna.ttml-auto-split-new-drafts";
 const SPECTROGRAM_KEY = "lyssna.ttml-spectrogram";
 const SYNC_ROMAN_KEY = "lyssna.ttml-sync-roman";
 const GLIDE_MS = 550;
 const OFFSET_KEY = "lyssna.ttml-offset";
 const CLASSIC_KEY = "lyssna.ttml-classic-tabs";
 const PREDICT_AFTER_PAUSE_KEY = "lyssna.ttml-predict-after-pause";
+const SUGGEST_DUET_KEY = "lyssna.ttml-suggest-duet";
 const REPLAY_ON_DOUBLE_CLICK_KEY = "lyssna.ttml-replay-on-double-click";
 const WORD_ROMAN_KEY = "lyssna.ttml-word-roman";
 const SHOW_FIX_ING_SPLITS_KEY = "lyssna.ttml-show-fix-ing-splits";
@@ -286,6 +325,7 @@ const SECTION_NAMES = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", 
 
 type DraftHistory = {
   lines: CreatorLine[];
+  timingCursor?: Cursor;
   draft?: { text: string; metadata?: MetaEntry[]; appleOriginal?: Lyrics["appleOriginal"] };
 };
 
@@ -341,9 +381,11 @@ function serializedLine(line: CreatorLine) {
   return text;
 }
 
-function sameDraftLines(left: CreatorLine[], right: CreatorLine[]) {
+function sameDraftLines(left: CreatorLine[], right: CreatorLine[], includeDirection = false) {
   return left === right || (left.length === right.length &&
-    left.every((line, index) => line === right[index] || serializedLine(line) === serializedLine(right[index])));
+    left.every((line, index) => line === right[index] ||
+      ((!includeDirection || line.direction === right[index].direction) &&
+        serializedLine(line) === serializedLine(right[index]))));
 }
 
 function readRowTiming(line: CreatorLine) {
@@ -418,7 +460,7 @@ export function TtmlCreator({
   onToggle: () => void;
   onSpeed: (rate: number) => Promise<void>;
   onApply: (track: Track, filename: string, ttml: string) => Promise<boolean>;
-  onSubmit: (track: Track, ttml: string, appleOriginal?: Lyrics["appleOriginal"]) => Promise<SubmissionFeedback | undefined>;
+  onSubmit: (track: Track, ttml: string, appleOriginal?: Lyrics["appleOriginal"], format?: FormatOptions) => Promise<SubmissionFeedback | undefined>;
   onSubmitted: (feedback: SubmissionFeedback, closeEditor?: boolean) => void;
   onResetToSource: (track: Track) => Promise<Lyrics | undefined>;
   onParse: (
@@ -482,6 +524,12 @@ export function TtmlCreator({
   const revisionToResend = draftReview?.submitterId ? draftReview : undefined;
   const commentOnQuote = useReviewComments(reviewEditor, track?.uri, activeReview);
   const reviewing = !!activeReview || !!pendingReview;
+  const [suggestDuet, setSuggestDuet] = useState(() => readStorage(SUGGEST_DUET_KEY) !== "0");
+  const [autoSplit, setAutoSplit] = useState(() => readStorage(AUTO_SPLIT_KEY) !== "0");
+  const [learned, setLearned] = useState(readLearnedSplits);
+  const splitSyllables = useCallback((draft: CreatorLine[]) =>
+    splitAllWords(draft, unit => cutAt(unit.text, suggestSplit(unit.text, learned, unit))),
+  [learned]);
   const geniusRequest = useRef<{ uri: string; text: Promise<string> }>(undefined);
   const fetchGenius = useCallback((song: Track) => {
     const cached = geniusRequest.current;
@@ -525,6 +573,15 @@ export function TtmlCreator({
   }, []);
   const [text, setText] = useState("");
   const [textMode, setTextMode] = useState(false);
+  // Only run at the point lyrics first enter a new draft. Restores, reviews,
+  // subsequent text edits and resetting to the original source stay exact.
+  const prepareNewDraft = useCallback((input: CreatorLine[]) => {
+    const draft = joinHyphenated(input);
+    const initial = initialDraft.current;
+    if (!autoSplit || reviewing || draftPreview || !initial || initial.stored ||
+        initial.uri !== track?.uri || initial.lines.length || linesRef.current.length) return draft;
+    return splitSyllables(draft);
+  }, [autoSplit, reviewing, draftPreview, track?.uri, splitSyllables]);
   const [romanizationMode, setRomanizationMode] = useState<LanguageMode>(() => {
     const mode = readStorage(creatorRomanizationKey);
     return mode === "inline" || mode === "replace" ? mode : "off";
@@ -536,6 +593,10 @@ export function TtmlCreator({
   const geniusTextDraft = useRef<{ uri: string; text: string; lines: CreatorLine[] }>(undefined);
   const [cursor, setCursor] = useState<Cursor>({ line: 0, unit: 0 });
   const manualTimingCursor = useRef<Cursor | undefined>(undefined);
+  const stateRef = useRef({ lines, cursor });
+  stateRef.current = { lines, cursor };
+  const scrolledAt = useRef(0);
+  const timingScrollFromLine = useRef<number | undefined>(undefined);
   const previewReturn = useRef<"position" | "centering" | undefined>("position");
   const history = useRef<{ past: DraftHistory[]; future: DraftHistory[] }>({
     past: [],
@@ -612,7 +673,8 @@ export function TtmlCreator({
   }, [lines]);
   const singerColors = useMemo(() => resolveSongVoices(lines.map((line, index) => {
     const voice = sectionSingers[index].indexOf(line.sungBy ?? "");
-    return { section: line.part, section_singer: line.singer, sung_by: voice > 0 ? `voice-${voice + 1}` : undefined };
+    return { section: line.part, section_singer: line.singer, voiceColors: line.voiceColors,
+      sung_by: voice > 0 ? `voice-${voice + 1}` : undefined };
   })), [lines, sectionSingers]);
   const read = useCallback((at?: number, timing?: DiagnosticFields) => readTime(at, timing) + heard, [readTime, heard]);
   const rate = state.playback_rate;
@@ -726,6 +788,7 @@ export function TtmlCreator({
     if (
       !track ||
       !here ||
+      draftPreview ||
       reviewing ||
       editedFor.current === track.uri ||
       state.lyrics_uri !== track.uri ||
@@ -734,7 +797,7 @@ export function TtmlCreator({
     )
       return;
     if (lines.length || text.trim() || loadDraft(track.uri)) return;
-    const seeded = joinHyphenated(fromLyrics(lyrics));
+    const seeded = prepareNewDraft(fromLyrics(lyrics));
     if (!seeded.length) return;
     const seededText = toText(seeded);
     initialDraft.current = { uri: track.uri, lines: seeded, stored: false };
@@ -748,6 +811,8 @@ export function TtmlCreator({
   }, [
     track,
     here,
+    draftPreview,
+    prepareNewDraft,
     reviewing,
     sourceLyrics,
     state.lyrics_uri,
@@ -784,7 +849,7 @@ export function TtmlCreator({
       sectionSeed.current = undefined;
       const sections = applySections(lines, found);
       if (!sections) return;
-      const tagged = duetsFromSingers(sections, track.artists[0]?.name ?? "");
+      const tagged = duetsFromSingers(sections, track.artists, suggestDuet);
       const taggedText = toText(tagged);
       if (seed.automatic && saved.current.content === contentOf(lines, text, draft.metadata)) {
         saved.current.content = contentOf(tagged, taggedText, draft.metadata);
@@ -793,7 +858,7 @@ export function TtmlCreator({
       setText(taggedText);
     }).catch(() => {});
     return () => { active = false; };
-  }, [track, draftPreview, reviewing, lines, text, fetchGenius, reviewEditor, replaceLines, root]);
+  }, [track, draftPreview, reviewing, lines, text, fetchGenius, reviewEditor, replaceLines, root, suggestDuet]);
 
   const lastPosition = useRef<{ track: Track | undefined; position: number; seek: number }>(undefined);
   useEffect(() => {
@@ -819,13 +884,20 @@ export function TtmlCreator({
   });
 
   const setLines = useCallback(
-    (next: CreatorLine[] | ((previous: CreatorLine[]) => CreatorLine[])) => {
+    (next: CreatorLine[] | ((previous: CreatorLine[]) => CreatorLine[]), timingCursor?: Cursor,
+      colors?: ReadonlyMap<string, string>) => {
       const previous = linesRef.current;
       const updated = typeof next === "function" ? next(previous) : next;
       if (lockText.current && !sameCreatorText(previous, updated)) return;
-      const value = lockText.current ? updated : joinHyphenated(updated);
-      if (value === previous) return;
-      history.current.past = [...history.current.past.slice(-HISTORY_LIMIT), { lines: previous }];
+      let value = lockText.current ? updated : joinHyphenated(updated);
+      // Reattach colors when text editing, dragging or Genius replaces a heading.
+      if (colors || previous.length !== value.length || value.some((line, i) =>
+        line !== previous[i] && (line.singer !== previous[i].singer || line.voiceColors !== previous[i].voiceColors))) {
+        value = applyVoicePalette(value, colors ?? voicePalette(previous));
+      }
+      // Repeated snaps and clearing an empty timing can produce fresh but identical lines.
+      if (sameDraftLines(previous, value, true)) return;
+      history.current.past = [...history.current.past.slice(-HISTORY_LIMIT), { lines: previous, timingCursor }];
       history.current.future = [];
       replaceLines(value);
     },
@@ -836,9 +908,21 @@ export function TtmlCreator({
     if (!entry || (lockText.current && (entry.draft || !sameCreatorText(linesRef.current, entry.lines)))) return;
     history.current[from].pop();
     const { text, metadata, appleOriginal } = current.current;
-    history.current[to].push({ lines: linesRef.current, draft: entry.draft && { text, metadata, appleOriginal } });
+    const at = stateRef.current.cursor;
+    history.current[to].push({
+      lines: linesRef.current,
+      timingCursor: entry.timingCursor && at,
+      draft: entry.draft && { text, metadata, appleOriginal },
+    });
     replaceLines(entry.lines);
-    setCursor(at => clampCursor(entry.lines, at));
+    const restored = entry.timingCursor ?? clampCursor(entry.lines, at);
+    if (entry.timingCursor) {
+      scrolledAt.current = Date.now();
+      timingScrollFromLine.current ??= at.line;
+      manualTimingCursor.current = restored;
+    }
+    stateRef.current.cursor = restored;
+    setCursor(restored);
     if (entry.draft) {
       setText(entry.draft.text);
       setMetadata(entry.draft.metadata);
@@ -849,6 +933,8 @@ export function TtmlCreator({
   const redo = useCallback(() => restoreHistory("future", "past"), [restoreHistory]);
 
   const [geniusOpen, setGeniusOpen] = useState(false);
+  const geniusMenu = useRef<HTMLSpanElement>(null);
+  useCreatorMenuDismiss(geniusOpen, () => setGeniusOpen(false), geniusMenu);
   const [fetchingGenius, setFetchingGenius] = useState(false);
   const [geniusReview, setGeniusReview] = useState<{
     uri: string;
@@ -873,29 +959,44 @@ export function TtmlCreator({
     const url = geniusLookup(track.name, track.artists[0]?.name ?? "");
     url.searchParams.set("open", "1");
     window.open(url.href, "_blank", "noopener,noreferrer");
-    setTextMode(true);
-    notify("Copy the plain lyrics from Genius and paste them into the editor.");
   };
-  const fromGenius = async (kind?: GeniusKind) => {
+  const fromGenius = async (kind?: GeniusKind | "translation") => {
     if (!track || fetchingGenius || lockText.current) return;
     const uri = track.uri;
-    const artist = track.artists[0]?.name ?? "";
     const previousText = current.current.text;
     const fresh = !linesRef.current.length && !previousText.trim();
     setGeniusOpen(false);
     setFetchingGenius(true);
     try {
+      if (kind === "translation") {
+        const query = new URLSearchParams({ title: track.name, artist: track.artists[0]?.name ?? "" });
+        const response = await lyssnaAccountRequest(`/v1/genius/translation?${query}`);
+        if (!response?.ok) throw new Error("Translation unavailable");
+        const { original, english, reason } = await response.json();
+        if (current.current.uri !== uri || lockText.current) return;
+        if (!original || !english) return notify(reason === "already_english" ? "Genius lists this song as English."
+          : "Genius has no English translation for this song.", true);
+        const before = current.current.lines;
+        const next = fillGeniusTranslations(before, original, english);
+        const count = next.filter((line, i) => line !== before[i]).length;
+        if (count) setLines(next);
+        notify(count ? `Filled ${count} missing English translations. Check the matches before saving.`
+          : "No untranslated lines matched reliably.", !count);
+        return;
+      }
       const found = await fetchGenius(track);
       if (current.current.uri !== uri || lockText.current) return;
       if (kind) {
         const before = current.current.lines;
         if (!before.length) return;
-        const changed = kind === "sections" ? applySections(before, found) : applyGeniusLyrics(before, found);
+        const changed = kind === "sections" ? applySections(before, found) :
+          await alignGeniusLyrics(before, found).catch(() => applyGeniusLyrics(before, found));
+        if (current.current.uri !== uri || lockText.current || current.current.lines !== before) return;
         if (kind === "sections" && !changed) {
           notify("Genius has no sections that match these lines.", true);
           return;
         }
-        const applied = changed ? joinHyphenated(kind === "sections" ? duetsFromSingers(changed, artist) : changed) : before;
+        const applied = changed ? joinHyphenated(kind === "sections" ? duetsFromSingers(changed, track.artists, suggestDuet) : changed) : before;
         if (changed) setLines(applied);
         setGeniusReview({ uri, before, applied, text: found, kind });
       } else {
@@ -905,7 +1006,8 @@ export function TtmlCreator({
         }
         editedFor.current = uri;
         setAppleOriginal(undefined);
-        const drafted = fresh ? linesFromGenius(found, artist) : [];
+        const imported = linesFromGenius(found, track.artists, suggestDuet);
+        const drafted = fresh ? imported : keepTimings(linesRef.current, imported, "imported");
         const nextText = drafted.length ? toText(drafted) : geniusBackgrounds(found.replace(/[\uE000-\uE003]/g, ""));
         geniusTextDraft.current = drafted.length ? { uri, text: nextText, lines: drafted } : undefined;
         setText(nextText);
@@ -913,14 +1015,14 @@ export function TtmlCreator({
       }
     } catch {
       if (current.current.uri !== uri || lockText.current) return;
-      notify("Couldn’t get lyrics from Genius. Open Genius and paste the lyrics or section names.", true);
-      setGeniusOpen(true);
+      notify(kind === "translation" ? "Could not fetch the English translation. Check your Lyssna sign-in."
+        : "Could not get lyrics from Genius. Open Genius and paste the lyrics or section names.", true);
     } finally {
       setFetchingGenius(false);
     }
   };
   const geniusButton = (
-    <span className="ttml-export ttml-genius">
+    <span ref={geniusMenu} className="ttml-export ttml-genius">
       <button disabled={!track || fetchingGenius || textLocked} onClick={() => setGeniusOpen(!geniusOpen)}
         title="Lyrics, lyric fixes, or sections from Genius" aria-label="Genius" aria-expanded={geniusOpen} aria-busy={fetchingGenius}>
         <Globe size={15} />
@@ -928,8 +1030,17 @@ export function TtmlCreator({
       </button>
       {geniusOpen && <div className="ttml-meta-menu" role="menu">
         <button role="menuitem" onClick={() => void fromGenius()}>Lyrics from Genius</button>
-        <button role="menuitem" disabled={!lines.length} onClick={() => void fromGenius("lyrics")}>Fix lyrics from Genius</button>
+        <button role="menuitem" disabled={!lines.length} title="When signed in, sends draft lines to Lyssna for alignment"
+          onClick={() => void fromGenius("lyrics")}>Fix lyrics from Genius</button>
         <button role="menuitem" disabled={!lines.length} onClick={() => void fromGenius("sections")}>Sections from Genius</button>
+        <button role="menuitem" disabled={!lines.length || !hasLyssnaSession()} title="Requires Lyssna sign-in. Keeps existing translations."
+          onClick={() => void fromGenius("translation")}>Fill missing English translations</button>
+        <button role="menuitem" disabled={!track || textMode || !lines.some(line => line.singer || line.sungBy)}
+          title="Update singer names and Duet sides using the current sections and Spotify credits"
+          onClick={() => {
+            setGeniusOpen(false);
+            if (track) setLines(duetsFromSingers(lines, track.artists, true));
+          }}>Apply suggested Duet</button>
         <button role="menuitem" onClick={() => { setGeniusOpen(false); openGenius(); }}>Open Genius in browser</button>
       </div>}
     </span>
@@ -963,10 +1074,26 @@ export function TtmlCreator({
   const [wordRoman, setWordRoman] = useState(
     () => readStorage(WORD_ROMAN_KEY) === "1",
   );
+  const songMetadata = useMemo(() => track ? {
+    ...creatorTrackMeta(track), ...(!reviewing && catalogueMetadata?.uri === track.uri ? catalogueMetadata.fields : {}),
+  } : undefined, [track, catalogueMetadata, reviewing]);
+  const entries = useMemo(
+    () =>
+      songMetadata
+        ? metadata
+          ? withTrackMetadata(metadata, songMetadata)
+          : defaultMetadata(songMetadata, loadAuthor())
+        : (metadata ?? []),
+    [metadata, songMetadata],
+  );
+  const sourceWriters = reviewing ? activeReview?.lyrics?.songwriters
+    : state.lyrics_uri === track?.uri ? state.lyrics?.songwriters : undefined;
+  const previewWriters = useMemo(() => songwriterNames(entries) ??
+    (sourceWriters?.length ? sourceWriters : undefined), [entries, sourceWriters]);
   const previewing = classic && tab === "preview";
   const preview = useMemo(
-    () => (previewing ? toLyrics(lines) : null),
-    [previewing, lines],
+    () => (previewing ? toLyrics(lines, previewWriters) : null),
+    [previewing, lines, previewWriters],
   );
   // Word starts picked with Ctrl or Shift, dragged as one bunch.
   const [group, setGroup] = useState<Cursor[]>([]);
@@ -1098,8 +1225,8 @@ export function TtmlCreator({
     const geniusDraft = geniusTextDraft.current;
     const imported = geniusDraft?.uri === track?.uri ? geniusDraft : undefined;
     const previous = imported?.lines ?? lines;
-    const parsed = imported?.text === text ? imported.lines
-      : keepTimings(previous, parseText(text, { bareSections: text !== toText(previous) }));
+    const parsed = prepareNewDraft(imported?.text === text ? imported.lines
+      : keepTimings(previous, parseText(text, { bareSections: text !== toText(previous) })));
     geniusTextDraft.current = undefined;
     const unknown = [...new Set(unknownSections(text))];
     if (unknown.length) notify(`Unrecognized section names left out: ${unknown.slice(0, 3).join(", ")}`, true);
@@ -1143,13 +1270,6 @@ export function TtmlCreator({
     setCursor((cursor) => clampCursor(next, cursor));
   };
 
-  const [learned, setLearned] = useState<LearnedSplits>(() => {
-    try {
-      return JSON.parse(readStorage(SPLITS_KEY) ?? "{}") as LearnedSplits;
-    } catch {
-      return {};
-    }
-  });
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -1158,13 +1278,17 @@ export function TtmlCreator({
   } | null>(null);
   const [splitting, setSplitting] = useState<Cursor | null>(null);
   const [splittingReading, setSplittingReading] = useState<Cursor | null>(null);
-  const [sectionEdit, setSectionEdit] = useState<{ line: number; part: string; singer: string }>();
+  const [sectionEdit, setSectionEdit] = useState<{
+    line: number; part: string; singers: SingerBox[]; colors: Map<string, string>;
+  }>();
   const sectionName = useId();
   const editSection = (line: number) => {
     if (!lockText.current) setSectionEdit({
       line,
       part: normalizeSongPart(lines[line]?.part ?? ""),
-      singer: lines[sectionStart(lines, line)]?.singer ?? "",
+      colors: voicePalette(lines),
+      singers: voicesOf(lines[sectionStart(lines, line)]?.singer ?? "")
+        .map((name, id) => ({ id, name, original: name })),
     });
   };
   const [replacing, setReplacing] = useState<Cursor | null>(null);
@@ -1187,6 +1311,20 @@ export function TtmlCreator({
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const pickedRef = useRef(picked);
   pickedRef.current = picked;
+  const clearPicks = useCallback(() => {
+    setPicked(previous => previous.size ? new Set() : previous);
+    setGroup(previous => previous.length ? [] : previous);
+    setSpaces(previous => previous.length ? [] : previous);
+    shiftClickSelection.current = undefined;
+  }, []);
+  const clickWord = useCallback((event: ReactMouseEvent, at: Cursor) => {
+    if (pickModifiedWord(event, at)) {
+      if (pickedRef.current.size) setPicked(new Set());
+      return true;
+    }
+    clearPicks();
+    return false;
+  }, [clearPicks, pickModifiedWord]);
   const copiedLines = useRef<{ text: string; lines: CreatorLine[] }>(undefined);
   const insertCopiedLines = useCallback((after: number, copies: CreatorLine[], unit = 0, keepSections = true) => {
     const next = insertLineCopies(linesRef.current, after, copies, keepSections);
@@ -1275,7 +1413,7 @@ export function TtmlCreator({
           )
         }
       >
-        Second singer
+        Duet
       </button>
       <label className="ttml-offset">
         Shift
@@ -1321,9 +1459,7 @@ export function TtmlCreator({
     setCursor((cursor) => clampCursor(next, cursor));
   };
   const splitDraft = (japanese = false) => {
-    const next = japanese ? splitJapanese(lines) : splitAllWords(lines, (text) =>
-      cutAt(text, suggestSplit(text, learned)),
-    );
+    const next = japanese ? splitJapanese(lines) : splitSyllables(lines);
     if (next === lines) {
       notify(japanese ? "No Japanese words to split per symbol." : "No words to split into syllables.");
       return;
@@ -1343,7 +1479,7 @@ export function TtmlCreator({
   };
   const japanese = useMemo(() => hasJapanese(lines), [lines]);
   const splitButtons = <>
-    {showShortcut("split") && <button onClick={() => splitDraft()} title="Split whole words using the syllable dictionary and your saved splits">
+    {showShortcut("split") && <button onClick={() => splitDraft()} title="Split whole words using their timing, the syllable dictionary and your saved splits. Very fast words stay whole.">
       <Wand2 size={15} /> Split all syllables
     </button>}
     {showShortcut("japanese") && japanese && <button onClick={() => splitDraft(true)} title="Split Japanese by symbol while preserving small kana, long vowels, and word readings">
@@ -1366,7 +1502,7 @@ export function TtmlCreator({
     const [result, genius] = await Promise.all([
       romanizeLyrics(request, state.settings.romaji_as_written).catch(() => null),
       track && request.lines.some(line => /[^\p{Script=Latin}\p{Number}\p{Punctuation}\s]/u.test(line.text))
-        ? getGeniusText(`${track.name} (Romanized)`, "Genius Romanizations").catch(() => "")
+        ? getGeniusText(track.name, track.artists[0]?.name ?? "", true).catch(() => "")
         : "",
     ]);
     if (source !== current.current.uri) {
@@ -1624,7 +1760,7 @@ export function TtmlCreator({
           run: () => flagLine(index, "background"),
         },
         ...(!sectionVoices(lines, index).length ? [{
-          label: "Second singer",
+          label: "Duet",
           checked: line.opposite,
           run: () => flagLine(index, "opposite"),
         }] : []),
@@ -1652,7 +1788,7 @@ export function TtmlCreator({
       { label: "Play from this word", disabled: unit.start === undefined, run: () => playUnit(at) },
       { label: "Clear word timing", run: () => setLines(clearTiming(lines, at)) },
     ]];
-    const suggestion = suggestSplit(unit.text, learned);
+    const suggestion = suggestSplit(unit.text, learned, unit);
     const chosen =
       group.length > 1 &&
       group.some((each) => each.line === at.line && each.unit === at.unit);
@@ -1770,13 +1906,9 @@ export function TtmlCreator({
         ? splitMatching(
             lines,
             unit.text,
-            (text) =>
-              cutAt(
-                text,
-                text === unit.text
-                  ? choice.offsets
-                  : choice.offsets.filter((at) => at < Array.from(text).length),
-              ),
+            (match) => cutAt(match.text, choice.automatic
+              ? fitSplitToTiming(match.text, choice.automatic, match)
+              : choice.offsets),
             choice.ignoreCase,
           )
         : splitUnit(lines, at, cutAt(unit.text, choice.offsets)),
@@ -1789,10 +1921,10 @@ export function TtmlCreator({
       : state.lyrics_pending ? "Looking up lyrics…" : "No lyrics found from Creator sources";
   const startFromLyrics = () => {
     if (!track || !seedable || lockText.current) return;
-    const seeded = fromLyrics(sourceLyrics);
+    const seeded = prepareNewDraft(fromLyrics(sourceLyrics));
     setDraftReview(undefined);
     setAppleOriginal(sourceLyrics.appleOriginal);
-    setLines(seeded);
+    setLines(seeded, undefined, voicePalette(seeded));
     const normalized = linesRef.current;
     const seededText = toText(normalized);
     sectionSeed.current = { uri: track.uri, lines: normalized, text: seededText, automatic: false };
@@ -1812,6 +1944,7 @@ export function TtmlCreator({
     const edited = lyricsDifferForPreview(initial.lines, lines);
     const matchesSource = !!previewSourceLines && !lyricsDifferForPreview(previewSourceLines, lines);
     showLive(track.uri, {
+      songwriters: previewWriters,
       lines,
       matchesSource,
       edited,
@@ -1820,7 +1953,7 @@ export function TtmlCreator({
       previewOnClose: (edited || (initial.stored && (!!activeReview || !state.lyrics_pending))) &&
         !matchesSource,
     });
-  }, [lines, track, previewSourceLines, state.lyrics_pending, draftReview, reviewing, activeReview]);
+  }, [lines, track, previewWriters, previewSourceLines, state.lyrics_pending, draftReview, reviewing, activeReview]);
   const checked = checkedSource?.uri === track?.uri && checkedSource?.basedOn === sourceLyrics ? checkedSource : undefined;
   const comparedSourceLines = activeReview?.lines ?? checked?.lines ?? (availableSource ? sourceLines : undefined);
   const sourceName = activeReview ? "Submitted Lyrics" : checked?.name ?? availableSource?.source;
@@ -1929,7 +2062,25 @@ export function TtmlCreator({
       onPlayer({ command: "seek", positionMs: Math.max(0, Math.round(ms)) }),
     [onPlayer],
   );
-  const playFrom = useCallback((positionMs: number) => onPlayer({ command: "playFrom", positionMs }), [onPlayer]);
+  const clearTimelineSelection = useCallback(() => {
+    clearPicks();
+    manualTimingCursor.current = undefined;
+    const tree = root.getRootNode() as Document | ShadowRoot;
+    const active = tree.activeElement;
+    if (active instanceof window.HTMLElement && root.contains(active) && active.matches(shortcutFields)) {
+      active.blur();
+    }
+    const selection = (tree as { getSelection?(): Selection | null }).getSelection?.() ?? window.getSelection();
+    if (selection?.anchorNode && root.contains(selection.anchorNode)) selection.removeAllRanges();
+  }, [clearPicks, root, window]);
+  const seekTimeline = useCallback((ms: number) => {
+    clearTimelineSelection();
+    seek(ms);
+  }, [clearTimelineSelection, seek]);
+  const playFrom = useCallback((positionMs: number) => {
+    clearTimelineSelection();
+    onPlayer({ command: "playFrom", positionMs });
+  }, [clearTimelineSelection, onPlayer]);
   const playUnit = useCallback(
     (at: Cursor) => {
       const unit = lines[at.line]?.units[at.unit];
@@ -1989,9 +2140,6 @@ export function TtmlCreator({
     snapshot(true);
     setSavedAt(Date.now());
   };
-  const stateRef = useRef({ lines, cursor });
-  stateRef.current = { lines, cursor };
-
   const selectTimingWord = useCallback((at: Cursor) => {
     manualTimingCursor.current = at;
     stateRef.current.cursor = at;
@@ -2019,8 +2167,6 @@ export function TtmlCreator({
   }, [group, inGroup, lines, notify, selectTimingWord, setLines]);
   const wordField = useRef<HTMLInputElement>(null);
   const textRedoField = useRef<HTMLInputElement>(undefined);
-  const scrolledAt = useRef(0);
-  const timingScrollFromLine = useRef<number | undefined>(undefined);
   const editable = !draftPreview && !textMode && lines.length > 0 && !previewing;
   const position = useCreatorClock(isPlaying, heard, { enabled: editable, boundaries: rowTiming.boundaries, tapOffset: offset });
   useEffect(() => {
@@ -2310,6 +2456,7 @@ export function TtmlCreator({
       }
       if (target.closest(shortcutOverlays)) return;
       if (root.querySelector(".ttml-menu, .ttml-dialog")) return;
+      if (event.key === "Escape" && root.querySelector(".ttml-meta-menu")) return;
       if (target?.closest(".ttml-bar button, .ttml-spectrum button, .ttml-spectrum-footer button") && event.key === "Enter") return;
       if (
         (IS_MAC ? event.metaKey : event.ctrlKey) &&
@@ -2471,7 +2618,7 @@ export function TtmlCreator({
               scrolledAt.current = Date.now();
               timingScrollFromLine.current ??= cursor.line;
             }
-            setLines(timed);
+            setLines(timed, at);
             if (at !== cursor) {
               stateRef.current.cursor = at;
               setCursor(at);
@@ -2489,7 +2636,7 @@ export function TtmlCreator({
               scrolledAt.current = Date.now();
               timingScrollFromLine.current ??= cursor.line;
             }
-            setLines(result.lines);
+            setLines(result.lines, at);
             if (manual) manualTimingCursor.current = result.cursor;
             stateRef.current.cursor = result.cursor;
             setCursor(result.cursor);
@@ -2502,7 +2649,7 @@ export function TtmlCreator({
             (before && lineSpan(before)?.end) ??
             read();
           seek(from - 2000);
-        } else if (action === "clear") setLines(clearTiming(lines, cursor));
+        } else if (action === "clear") setLines(clearTiming(lines, cursor), cursor);
         else handled = false;
       }
 
@@ -2757,6 +2904,24 @@ export function TtmlCreator({
       !!box.closest(".ttml-creator")
     );
   };
+  const [formatDialog, setFormatDialog] = useState<{ uri: string; lines: CreatorLine[]; ttml: string; report?: FormatReport; forSubmit?: boolean }>();
+  const [formatChoice, setFormatChoice] = useState<{ uri: string; revision?: string; lines: CreatorLine[]; options: FormatOptions }>();
+  const formatRevision = activeReview?.revision ?? revisionToResend?.revision;
+  const formatOptions = useMemo(() => {
+    if (!formatChoice || formatChoice.uri !== trackUri || formatChoice.revision !== formatRevision) return;
+    return formatChoice.lines === lines ? formatChoice.options : { content_version: formatChoice.options.content_version };
+  }, [formatChoice, trackUri, formatRevision, lines]);
+  useEffect(() => {
+    setFormatDialog(undefined);
+    setFormatChoice(undefined);
+  }, [trackUri, formatRevision]);
+  useEffect(() => {
+    if (formatDialog && formatDialog.lines !== lines) setFormatDialog(undefined);
+    if (formatChoice?.options.disputes?.length && formatChoice.lines !== lines &&
+        formatChoice.uri === trackUri && formatChoice.revision === formatRevision) {
+      setFormatChoice({ ...formatChoice, lines, options: { content_version: formatChoice.options.content_version } });
+    }
+  }, [lines, formatDialog, formatChoice, trackUri, formatRevision]);
   // Playback doesn't pull the list away from words being worked on.
   const working =
     inline !== null ||
@@ -2765,6 +2930,7 @@ export function TtmlCreator({
     splittingReading !== null ||
     !!sectionEdit ||
     !!reviewingGenius ||
+    !!formatDialog ||
     replacing !== null ||
     picked.size > 0 ||
     group.length > 0 ||
@@ -2805,18 +2971,6 @@ export function TtmlCreator({
 
   const issues = useMemo(() => problems(lines), [lines]);
   const { done, total, lineTimed } = useMemo(() => progress(lines), [lines]);
-  const songMetadata = useMemo(() => track ? {
-    ...creatorTrackMeta(track), ...(!reviewing && catalogueMetadata?.uri === track.uri ? catalogueMetadata.fields : {}),
-  } : undefined, [track, catalogueMetadata, reviewing]);
-  const entries = useMemo(
-    () =>
-      songMetadata
-        ? metadata
-          ? withTrackMetadata(metadata, songMetadata)
-          : defaultMetadata(songMetadata, loadAuthor())
-        : (metadata ?? []),
-    [metadata, songMetadata],
-  );
   const ttml = () => (songMetadata ? toTtml(lines, songMetadata, entries) : "");
   const reviewPlayback = useRef({ onPlayer, uri: playing?.uri });
   reviewPlayback.current = { onPlayer, uri: playing?.uri };
@@ -2913,6 +3067,8 @@ export function TtmlCreator({
     }
     reviewEditor.publish({
       uri: track.uri,
+      format: formatOptions,
+      songwriters: previewWriters,
       lines,
       open: !draftPreview,
       ready: done > 0 && !!songMetadata && !textMode,
@@ -2926,7 +3082,7 @@ export function TtmlCreator({
         return saveReviewTtml();
       },
     });
-  }, [reviewEditor, activeReview, pendingReview, reviewTtml, songMetadata, textMode, flushDraft, lines, track, done, draftPreview, root, saveReviewTtml]);
+  }, [reviewEditor, activeReview, pendingReview, reviewTtml, songMetadata, previewWriters, textMode, flushDraft, lines, track, done, draftPreview, root, saveReviewTtml, formatOptions]);
   useLayoutEffect(() => () => reviewEditor.closeDraft(), [reviewEditor]);
   const [editingMeta, setEditingMeta] = useState(false);
   const changeMetadata = (next: MetaEntry[]) => {
@@ -2941,6 +3097,8 @@ export function TtmlCreator({
   };
 
   const [exporting, setExporting] = useState(false);
+  const exportMenu = useRef<HTMLSpanElement>(null);
+  useCreatorMenuDismiss(exporting, () => setExporting(false), exportMenu);
   const download = (format: ExportFormat | "ttml" = "ttml") => {
     if (!track) return;
     setExporting(false);
@@ -2968,7 +3126,7 @@ export function TtmlCreator({
       if (current.current !== previous) return notify("The draft changed while the file was loading. Import it again.", true);
       if (!parsed.length)
         return notify(`No lyrics found in ${file.name}.`, true);
-      const next = joinHyphenated(parsed);
+      const next = prepareNewDraft(parsed);
       history.current.past = [...history.current.past.slice(-HISTORY_LIMIT), {
         lines: previous.lines, draft: { text: previous.text, metadata: previous.metadata, appleOriginal: previous.appleOriginal },
       }];
@@ -3047,15 +3205,39 @@ export function TtmlCreator({
   const submittable = !!track?.id && (!track.is_local || !!(here ? localIsrc : track.spotify?.isrc));
   const submitLabel = revisionToResend ? "Resend for review" : "Submit to Lyssna";
   const unchangedRevision = !!revisionToResend && !!activeReview && reviewTtml === activeReview.baseline;
+  const submissionTtml = () => revisionToResend ? saveReviewTtml() || ttml() : ttml();
+  const formatContext = {
+    spotify: track?.is_local ? undefined : track?.id,
+    isrc: track?.is_local && here ? localIsrc : track?.spotify?.isrc ?? appleOriginal?.isrc,
+    submission: formatDialog?.forSubmit ? revisionToResend?.id : activeReview?.id ?? revisionToResend?.id,
+  };
+  const liveEnabled = !!done && !draftPreview && !textMode && !reviewing && !resettingSource &&
+    initialDraft.current?.uri === trackUri && lines === linesRef.current;
+  const liveTtml = useMemo(() => liveEnabled && songMetadata ? toTtml(lines, songMetadata, entries) : "",
+    [liveEnabled, lines, songMetadata, entries]);
+  const liveFormat = useLiveFormatting(trackUri, formatRevision, liveTtml, formatContext, formatOptions,
+    !!formatDialog || submitting);
+  const checkSubmission = () => {
+    if (!track || submitting || formatDialog) return;
+    setFormatDialog({ uri: track.uri, lines, ttml: submissionTtml(), forSubmit: true });
+  };
   const submit = async () => {
-    if (!track || submitting) return;
+    if (!track || submitting || !formatDialog?.forSubmit || formatDialog.uri !== track.uri ||
+        formatDialog.lines !== linesRef.current) return;
+    const upload = formatDialog.ttml;
+    if (submissionTtml() !== upload) {
+      setFormatDialog(undefined);
+      notify("The draft changed. Click Submit again to check the latest version.", true);
+      return;
+    }
+    setFormatDialog(undefined);
     flushDraft();
     const submitted = current.current;
     setSubmitting(true);
     try {
       const feedback = revisionToResend
-        ? await resendSync(revisionToResend, saveReviewTtml() || ttml())
-        : await onSubmit(track, ttml(), appleOriginal);
+        ? await resendSync(revisionToResend, upload, formatOptions)
+        : await onSubmit(track, upload, appleOriginal, formatOptions);
       if (!feedback) return;
       const latest = current.current;
       const sameSong = latest.uri === track.uri;
@@ -3064,6 +3246,10 @@ export function TtmlCreator({
       const dismissed = (!sameSong || unchanged) && dismissSubmittedDraft(track.uri, submitted.lines);
       onSubmitted(feedback, root.isConnected && dismissed && sameSong);
     } catch (error) {
+      if (error instanceof FormatFailure && current.current.uri === track.uri && linesRef.current === lines) {
+        setFormatDialog({ uri: track.uri, lines, ttml: upload, report: error.check, forSubmit: true });
+        return;
+      }
       onSubmitted({ message: error instanceof Error ? error.message : String(error), approved: false, error: true });
     } finally {
       setSubmitting(false);
@@ -3090,7 +3276,7 @@ export function TtmlCreator({
     setReviewEdit(undefined);
     setDraftReview(undefined);
     setAppleOriginal(version.appleOriginal);
-    setLines(version.lines);
+    setLines(version.lines, undefined, voicePalette(version.lines));
     setText(version.text);
     if (version.metadata) setMetadata(version.metadata);
     setCursor({ line: 0, unit: 0 });
@@ -3114,7 +3300,7 @@ export function TtmlCreator({
     );
   };
   const savesDialog = saves && (
-    <div className="ttml-dialog-backdrop" onClick={() => setSaves(null)}>
+    <div className="ttml-dialog-backdrop" {...dismissOnBackdrop(() => setSaves(null))}>
       <div
         className="ttml-dialog ttml-saves"
         role="dialog"
@@ -3341,7 +3527,7 @@ export function TtmlCreator({
             <span className="ttml-label">Import</span>
           </button>}
           {importInput}
-          {showShortcut("export") && <span className="ttml-export">
+          {showShortcut("export") && <span ref={exportMenu} className="ttml-export">
             <button
               onClick={() => setExporting(!exporting)}
               disabled={!done}
@@ -3369,15 +3555,25 @@ export function TtmlCreator({
               </div>
             )}
           </span>}
+          {showShortcut("formatCheck") && <button disabled={!lines.length || textMode || submitting || resettingSource}
+            title={textMode ? "Finish editing text before checking formatting"
+              : [liveFormat.status, "Check formatting (beta). Sends draft lyrics to Lyssna for formatting review."].filter(Boolean).join("\n")}
+            aria-label={`Check formatting (beta) ${liveFormat.status}`} onClick={() => setFormatDialog({
+              uri: track.uri, lines, ttml: liveTtml || (!done ? untimedFormatTtml(lines) : saveReviewTtml() || ttml()),
+              report: liveFormat.report,
+            })}>
+            <ListChecks size={16} /><span className="ttml-label">Check</span>
+            <span className="ttml-format-beta">Beta</span>{liveFormat.indicator}
+          </button>}
           <button
-            onClick={() => void submit()}
+            onClick={checkSubmission}
             disabled={!done || (!revisionToResend && !submittable) || submitting || resettingSource ||
-              unchangedRevision || (!!revisionToResend && textMode)}
+              unchangedRevision || textMode}
             aria-label={submitLabel}
             aria-busy={submitting}
             title={
-              revisionToResend ? "Send changes back to the reviewer" : submittable
-                ? "Send these lyrics to Lyssna so everyone gets them"
+              textMode ? "Finish editing text before submitting" : revisionToResend ? "Check formatting before resending to the reviewer" : submittable
+                ? "Check formatting and confirm before submitting to Lyssna"
                 : track.is_local ? "A local file needs an ISRC match before it can be submitted" : "Play a Spotify song to submit lyrics"
             }
           >
@@ -4086,11 +4282,7 @@ export function TtmlCreator({
                                     }}
                                     onClick={(event) => {
                                       event.currentTarget.focus({ preventScroll: true });
-                                      if (!picked.size) {
-                                        if (pickModifiedWord(event, at)) return;
-                                        setGroup([]);
-                                        setSpaces([]);
-                                      }
+                                      if (clickWord(event, at)) return;
                                       setCursor(at);
                                     }}
                                     onDoubleClick={(event) => {
@@ -4200,6 +4392,7 @@ export function TtmlCreator({
                               (selected && (cursor.part ?? 0) === index);
                             return <span key={index} className={active ? "active" : undefined} onClick={(event) => {
                               event.stopPropagation();
+                              if (clickWord(event, at)) return;
                               selectTimingWord({ ...at, part: index });
                             }}>{part}</span>;
                           })}
@@ -4283,11 +4476,7 @@ export function TtmlCreator({
                               event.currentTarget.focus({ preventScroll: true });
                               if (lineIndex !== cursor.line)
                                 clickedLine.current = lineIndex;
-                              if (!picked.size) {
-                                if (pickModifiedWord(event, at)) return;
-                                setGroup([]);
-                                setSpaces([]);
-                              }
+                              if (clickWord(event, at)) return;
                               selectTimingWord(at);
                             }}
                             onDoubleClick={(event) => {
@@ -4345,15 +4534,15 @@ export function TtmlCreator({
                       title="Background vocal"
                       onClick={() => flagLine(lineIndex, "background")}
                     >
-                      BG
+                      Background
                     </button>
                     <button
                       className={line.opposite ? "active" : ""}
                       aria-pressed={line.opposite}
-                      title="Second singer"
+                      title="Duet"
                       onClick={() => flagLine(lineIndex, "opposite")}
                     >
-                      v2
+                      Duet
                     </button>
                     <button
                       title="Delete line"
@@ -4401,6 +4590,27 @@ export function TtmlCreator({
           onClose={() => setMenu(null)}
         />
       )}
+      {formatDialog?.uri === track.uri && formatDialog.lines === lines && <FormatReview
+        onConfirm={formatDialog.forSubmit ? () => void submit() : undefined}
+        action={revisionToResend ? "resend" : "submit"}
+        ttml={formatDialog.ttml} lines={lines} initial={formatDialog.report} locked={textLocked || textMode}
+        coverage={!done ? "untimed" : done < total ? "partial" : "complete"}
+        context={formatContext} onChecked={liveFormat.onChecked}
+        options={formatOptions ?? {}}
+        onOptions={options => setFormatChoice({ uri: track.uri, revision: formatRevision, lines, options })}
+        onClose={() => setFormatDialog(undefined)}
+        onGo={(line, unit, replacement) => {
+          setFormatDialog(undefined);
+          clearTimelineSelection();
+          setTab("write");
+          if (replacement !== undefined) {
+            setLines(lines.map((row, i) => i !== line ? row : { ...row, units: row.units.map((word, j) =>
+              j === unit ? { ...word, text: replacement } : word) }));
+          }
+          setCursor({ line, unit });
+          scrolledAt.current = Date.now();
+          window.requestAnimationFrame(() => centre(line, true, true));
+        }} />}
       {reviewingGenius && reviewedChanges && <GeniusReview
         changes={{ ...reviewedChanges, differs: reviewedChanges.differs.filter(item => !ignoredGenius.includes(ignoreKey(item))) }}
         onIgnore={(item) => {
@@ -4430,10 +4640,20 @@ export function TtmlCreator({
           setSplittingReading(null);
         }}
       />}
-      {sectionEdit && <div className="ttml-dialog-backdrop" onClick={() => setSectionEdit(undefined)}>
-        <form className="ttml-dialog" aria-label="Edit song section" onClick={(event) => event.stopPropagation()} onSubmit={(event) => {
+      {sectionEdit && <div className="ttml-dialog-backdrop" {...dismissOnBackdrop(() => setSectionEdit(undefined))}>
+        <form className="ttml-dialog ttml-section-edit" aria-label="Edit song section" onClick={(event) => event.stopPropagation()} onSubmit={(event) => {
           event.preventDefault();
-          setLines(setSectionSinger(setSection(lines, sectionEdit.line, sectionEdit.part), sectionEdit.line, sectionEdit.singer));
+          const pending = new FormData(event.currentTarget).get("newSinger");
+          const singers = [...sectionEdit.singers, ...voicesOf(String(pending ?? "")).map(name => ({ name }))];
+          const colors = new Map(sectionEdit.colors);
+          for (const box of sectionEdit.singers) {
+            const key = voiceKey(box.name);
+            const color = boxColor(box, sectionEdit.colors);
+            if (color) colors.set(key, color);
+            else if (color === null) colors.delete(key);
+          }
+          const next = setSectionSinger(setSection(lines, sectionEdit.line, sectionEdit.part), sectionEdit.line, singers);
+          setLines(next, undefined, colors);
           setSectionEdit(undefined);
         }}>
           <h3>{lines[sectionEdit.line]?.part ? "Edit section" : "Start section here"}</h3>
@@ -4443,15 +4663,16 @@ export function TtmlCreator({
               options={SECTION_NAMES} optionKey={songPartKey}
               onChange={part => setSectionEdit({ ...sectionEdit, part })} />
           </div>
-          <label className="ttml-field">Singers<input value={sectionEdit.singer}
-            onChange={(event) => setSectionEdit({ ...sectionEdit, singer: event.currentTarget.value })} /></label>
+          <SectionSingers boxes={sectionEdit.singers} lines={lines} sectionIndex={sectionEdit.line} artists={track.artists}
+            colors={sectionEdit.colors}
+            onChange={singers => setSectionEdit({ ...sectionEdit, singers })} />
           <div className="ttml-dialog-row end"><button type="button" onClick={() => setSectionEdit(undefined)}>Cancel</button>
             <button type="submit" className="primary">Save section</button></div>
         </form>
       </div>}
       {splitting && lines[splitting.line]?.units[splitting.unit] && (
         <SplitDialog
-          word={lines[splitting.line].units[splitting.unit].text}
+          unit={lines[splitting.line].units[splitting.unit]}
           learned={learned}
           onForget={(key) => {
             const { [key]: _forgotten, ...next } = learned;
@@ -4506,6 +4727,21 @@ export function TtmlCreator({
             writeStorage(autoDetectBpmKey, on ? null : "0");
           }}
           predictAfterPause={predictAfterPause}
+          suggestDuet={suggestDuet}
+          autoSplit={autoSplit}
+          learnedCount={Object.keys(learned).length}
+          onForgetSplits={() => {
+            writeStorage(SPLITS_KEY, null);
+            setLearned({});
+          }}
+          onAutoSplit={on => {
+            setAutoSplit(on);
+            writeStorage(AUTO_SPLIT_KEY, on ? null : "0");
+          }}
+          onSuggestDuet={(on) => {
+            setSuggestDuet(on);
+            writeStorage(SUGGEST_DUET_KEY, on ? null : "0");
+          }}
           onPredictAfterPause={(on) => {
             setPredictAfterPause(on);
             writeStorage(PREDICT_AFTER_PAUSE_KEY, on ? "1" : null);
@@ -4557,9 +4793,10 @@ export function TtmlCreator({
           picked={picked}
           selectedWords={group}
           onSeek={seek}
+          onTimelineSelect={clearTimelineSelection}
           onLines={setLines}
           onCursor={setCursor}
-          onPickWord={pickModifiedWord}
+          onPickWord={clickWord}
           onMergeWords={mergeSelectedWords}
           onPlayFrom={playFrom}
           onWordContextMenu={(event, at) => {
@@ -4572,7 +4809,7 @@ export function TtmlCreator({
       ) : <CreatorAudioFooter showShortcut={showShortcut} uri={here && track.duration_ms > 0 ? track.uri : undefined} canLoadAudio={here} transport={playbar?.transport} />)}
       {barSlot && createPortal(
         <TtmlBar playing={isPlaying} duration={track.duration_ms}
-          peaks={waveformPeaks} spans={barSpans} onSeek={seek}
+          peaks={waveformPeaks} spans={barSpans} onSeek={seekTimeline}
           track={playing?.uri === track.uri ? playing : track} recording={here ? recording : undefined}
           speedControl={speedControl} />, barSlot)}
       {playbar?.play && here && state.speedEnabled && createPortal(

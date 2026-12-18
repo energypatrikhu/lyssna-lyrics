@@ -9,6 +9,11 @@ import {
 } from "./lyric-motion";
 import { frameDue } from "./frame-cap";
 
+/** The first spring sweep and its singer tint must start on the same frame. */
+export function lyricEntryLead(playing: boolean, appleStyle: boolean, reduceMotion: boolean, simple: boolean) {
+  return playing && !appleStyle && !reduceMotion && !simple ? MOTION.leadMs : 0;
+}
+
 /** Simple lyrics mode: no scale or glow, a wider soft edge
  *  starting further back, and a small steady rise across each word. */
 export function simpleGoal(
@@ -28,7 +33,6 @@ export function simpleGoal(
 
 interface Piece {
   element: HTMLElement;
-  layer?: boolean;
   /** Paint the gradient on its glyph without passing it down through the word. */
   paint?: HTMLElement;
   voice?: boolean;
@@ -74,7 +78,6 @@ function write(target: Piece, property: string, value: string) {
   target.element.style.setProperty(property, value);
 }
 function clear(target: Piece) {
-  if (target.layer) target.element.removeAttribute("data-lyric-moving");
   for (const property of target.written.keys()) target.element.style.removeProperty(property);
   target.paint?.style.removeProperty("--sweep-start-stop");
   target.written.clear();
@@ -97,27 +100,25 @@ function sweep(target: Piece, ratio: number) {
 
 function shadow(target: Piece, radius: string, opacity: number) {
   if (target.paint) {
-    let filter = opacity < 0.05 ? "" : `drop-shadow(0 0 ${radius} rgb(255 255 255 / ${opacity.toFixed(1)}%))`;
+    let filter = "";
+    if (opacity >= 0.05) {
+      const alpha = target.voice
+        ? `calc(var(--lyssna-playback-glow, 1) * ${opacity.toFixed(1)}%)`
+        : `${opacity.toFixed(1)}%`;
+      filter = `drop-shadow(0 0 ${radius} rgb(255 255 255 / ${alpha}))`;
+    }
     if (target.voice) {
       // Same curve as lyrics.css. Keep the singer's color and row fade live
       // even after this glyph has finished and stops receiving frame updates.
       const amount = Math.min(1, Math.max(0, ((target.ratio ?? -0.2) + 0.15) / 0.55)) * 0.52;
       if (amount > 0)
-        filter += ` drop-shadow(0 0 11px rgb(var(--voice-rgb) / calc(var(--voice-presence, 0) * ${amount.toFixed(4)})))`;
+        filter += ` drop-shadow(0 0 11px rgb(var(--voice-rgb) / calc(var(--voice-presence, 0) * var(--lyssna-playback-glow, 1) * ${amount.toFixed(4)})))`;
       else if (!filter) filter = "none";
     }
     write(target, "filter", filter);
   } else {
     write(target, "--glow", opacity < 0.05 ? "" : `0 0 ${radius} color-mix(in srgb, var(--lyric-glow-color, white) ${opacity.toFixed(1)}%, transparent)`);
   }
-}
-
-function updateLayer(target: Piece & { start: number; end: number }, time: number, settling: boolean) {
-  if (target.layer === undefined) return;
-  const active = settling || (time >= target.start - 100 && time < target.end);
-  if (target.layer === active) return;
-  target.layer = active;
-  target.element.toggleAttribute("data-lyric-moving", active);
 }
 
 function updateWave(syllable: Syllable, active: boolean) {
@@ -284,8 +285,6 @@ export class LyricAnimator {
         joinedWord.start = Math.min(joinedWord.start, start);
         joinedWord.end = Math.max(joinedWord.end, end);
       }
-      if (layers && !this.appleStyle && first && node.closest(".lyric-main"))
-        (joinedWord ?? base).layer = false;
       const word = node.parentElement?.dataset;
       const ripple = this.appleStyle && word?.wordStart !== undefined
         ? { start: Number(word.wordStart), end: Number(word.wordEnd) }
@@ -340,13 +339,19 @@ export class LyricAnimator {
     // Only coalesce the tail after the fill ends. Compare against the last
     // painted value so small deltas accumulate, and always paint the endpoint.
     const tail = finished && !target.finished;
-    const scale = 1 + (motion.scale.position - 1) * calm;
-    const lift = motion.lift.position * calm;
-    if (!tail || target.lastScale === undefined || Math.abs(scale - target.lastScale) >= 0.0005) {
+    // The glow can outlive both transforms. Flush each resting value before
+    // the glow finishes, even if the final delta is below the paint cutoff.
+    const scaleDone = finished && motion.scale.asleep;
+    const liftDone = finished && motion.lift.asleep;
+    const scale = 1 + ((scaleDone ? goal.scale : motion.scale.position) - 1) * calm;
+    const lift = (liftDone ? goal.lift : motion.lift.position) * calm;
+    if (target.lastScale === undefined || (scale !== target.lastScale &&
+      (!tail || scaleDone || Math.abs(scale - target.lastScale) >= 0.0005))) {
       target.lastScale = scale;
       write(target, "scale", scale.toFixed(4));
     }
-    if (!tail || target.lastLift === undefined || Math.abs(lift - target.lastLift) >= 0.0005) {
+    if (target.lastLift === undefined || (lift !== target.lastLift &&
+      (!tail || liftDone || Math.abs(lift - target.lastLift) >= 0.0005))) {
       target.lastLift = lift;
       write(target, "translate", `0 ${lift.toFixed(4)}em`);
     }
@@ -409,7 +414,6 @@ export class LyricAnimator {
           if (this.reduceMotion) continue;
           syllable.springs.step(goal, seconds, time >= syllable.end, false);
           const lift = syllable.springs.lift.position;
-          updateLayer(syllable.joinedWord ?? syllable, time, !syllable.springs.lift.asleep);
           write(syllable, "translate", `0 ${lift.toFixed(4)}em`);
           awake ||= !syllable.springs.lift.asleep;
         }
@@ -420,7 +424,7 @@ export class LyricAnimator {
     }
     // Start the opening word's springs on the same clock as subsequent
     // words. Paused seeks and Apple Style still wait for the line cue.
-    const entryTime = this.playing && !this.appleStyle && !this.reduceMotion ? ahead : time;
+    const entryTime = time + lyricEntryLead(this.playing, this.appleStyle, this.reduceMotion, this.simple);
     this.lyrics.lines.forEach((line, index) => {
       if (!line.words.length && !this.animateEstimatedWords) return;
       const active = line.start_ms <= entryTime && time < this.ends[index];
@@ -453,12 +457,10 @@ export class LyricAnimator {
         // its timing again. A joined word can outlast its first syllable.
         const rest = ahead < (word?.start ?? syllable.start) ? "before"
           : ahead >= (word?.end ?? syllable.end) ? "after" : undefined;
-        if (syllable.wave !== undefined)
-          updateWave(syllable, ahead >= syllable.start - 100 && (ahead < syllable.end || syllable.letters.some(letter => !letter.springs.asleep)));
-        // Resting words still need the lead-in when the clock approaches.
-        const box = word ?? syllable;
+        // Resting waves still need the lead-in when the clock approaches.
         if (rest && syllable.rest === rest) {
-          if (rest === "before") updateLayer(box, ahead, false);
+          if (rest === "before" && syllable.wave !== undefined)
+            updateWave(syllable, ahead >= syllable.start - 100);
           continue;
         }
         if (word && !this.reduceMotion) {
@@ -483,12 +485,15 @@ export class LyricAnimator {
             if (letterGoal) this.apply(letter, letterGoal, seconds, ahead >= syllable.end, letterGlow);
           }
         }
-        const movingPiece = !this.reduceMotion &&
+        // Letter layers follow the wave independently of the word's glow.
+        if (syllable.wave !== undefined)
+          updateWave(syllable, ahead >= syllable.start - 100 && (ahead < syllable.end ||
+            syllable.letters.some(letter => !letter.springs.transformAsleep)));
+        const animating = !this.reduceMotion &&
           (!syllable.springs.asleep || (word && !word.springs.asleep) ||
             syllable.letters.some((letter) => !letter.springs.asleep));
-        updateLayer(box, ahead, movingPiece);
-        syllable.rest = movingPiece ? undefined : rest;
-        awake ||= movingPiece;
+        syllable.rest = animating ? undefined : rest;
+        awake ||= animating;
       }
       moving ||= awake;
       if (!awake && !active) this.release(index, syllables);

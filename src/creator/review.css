@@ -252,6 +252,43 @@
   align-items: center;
   column-gap: 10px;
 }
+.review-versions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.review-versions > button {
+  justify-self: start;
+}
+.review-versions select,
+.review-versions input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  color-scheme: dark;
+  background: #282828;
+  color: inherit;
+  border: 1px solid #ffffff30;
+  border-radius: 6px;
+  padding: 7px;
+  font: inherit;
+  font-size: 13px;
+}
+.review-versions .review-diff li {
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.review-versions li button {
+  width: 100%;
+  text-align: start;
+  white-space: normal;
+}
+.review-versions li button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px #1ed760;
+  background: #1ed7601a;
+}
 .review-kinds {
   display: flex;
   flex-wrap: wrap;
@@ -373,6 +410,38 @@
   -webkit-user-select: text;
   user-select: text;
 }
+.review-emoji {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  box-sizing: border-box;
+  max-height: var(--popover-available-height);
+  overflow: auto;
+  border: 1px solid #ffffff24;
+  border-radius: 10px;
+  background: var(--review-hover);
+  color: inherit;
+  box-shadow: 0 6px 20px #0006;
+  font-size: 13px;
+}
+.review-emoji li {
+  list-style: none;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-emoji li span {
+  font-size: 18px;
+  vertical-align: middle;
+  margin-inline-end: 8px;
+}
+.review-emoji li:is(:hover, [aria-selected="true"]) {
+  background: #ffffff18;
+}
 .review-reply {
   display: flex;
   gap: 6px;
@@ -470,6 +539,13 @@
 .review-list .review-pick[aria-busy="true"] {
   background: var(--review-hover);
 }
+.review-list .review-interaction {
+  display: flex;
+  flex: none;
+  align-self: center;
+  margin-inline-start: auto;
+  color: var(--review-accent);
+}
 .review-list .review-more {
   flex: none;
   width: 32px;
@@ -551,12 +627,12 @@
 }
 .review-song {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   min-width: 0;
 }
 .review-song strong {
   font-size: 14px;
-  overflow-wrap: anywhere;
 }
 .review-song small {
   color: var(--muted);
@@ -572,8 +648,11 @@
   font-weight: 600;
 }
 .review-song > span {
-  overflow: hidden;
   color: var(--muted);
+}
+.review-song > strong,
+.review-song > span {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

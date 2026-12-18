@@ -1,12 +1,18 @@
 import type { Line, Lyrics, Word } from "./types";
+import { LYSSNA_NS, voiceKey, voicePalette, type VoiceColors } from "./voice-palette";
+export { LYSSNA_NS } from "./voice-palette";
 import { ttmlLinesInSourceOrder } from "../local-lyrics";
 import { repeatedPieces, symbolPieces } from "./ttml-syllables";
 import {
+  artistNames,
   bareSongPart,
   normalizeSongPart,
   sectionLabel,
+  singerList,
   songSection,
   voicesOf,
+  voiceStyle,
+  voiceStyleIndex,
   type SongSection,
 } from "./song-parts";
 
@@ -60,6 +66,7 @@ export interface CreatorLine {
   part?: string;
   /** Who sings that section, when the song has more than one artist. */
   singer?: string;
+  voiceColors?: VoiceColors;
   /** Which of the section's voices sings this line; the first when unset. */
   sungBy?: string;
 }
@@ -466,11 +473,14 @@ function namedVerses(text: string) {
     /^([\uE000-\uE003]*)\[([^\]\n]+)\]([\uE000-\uE003]*)[ \t]*$/gm,
     (line, open: string, header: string, close: string) => {
       const name = unmark(header).replace(/\s+/g, " ").trim();
-      return sectionOf(`[${name}]`) ||
-        !/\p{L}/u.test(name) ||
-        /[:?]/.test(name)
-        ? line
-        : `${open}[Verse: ${header.trim()}]${close}`;
+      const section = sectionOf(`[${name}]`);
+      if (!section && (!/\p{L}/u.test(name) || /[:?]/.test(name))) return line;
+      const result = section ? line : `${open}[Verse: ${header.trim()}]${close}`;
+      const last = (section?.singer ?? (section ? "" : name)).split(",").at(-1)?.trim();
+      if (!last?.includes("&")) return result;
+      // Genius can explicitly style the entire final pair as one vocal.
+      const styled = headerStyles(header, [last]);
+      return styled.italic || styled.bold ? result.replace("]", ",]") : result;
     },
   );
 }
@@ -564,6 +574,7 @@ const unitChars = (line: CreatorLine) =>
   );
 
 type GeniusWord = {
+  sourceLine: number;
   word: string;
   voice?: string;
   group: number;
@@ -653,13 +664,16 @@ function alignGenius(
   const count = { groups: 0 };
   let who: string | undefined;
   let section = 0;
+  let sourceLine = -1;
   for (const raw of balanceStyles(text)) {
     const bare = unmark(raw).trim();
+    if (!bare) continue;
     if (isSectionLine(bare)) {
       who = sectionOf(bare)?.singer;
       section++;
       continue;
     }
+    sourceLine++;
     const voices = voicesOf(who ?? "");
     const styled = headers.get(who ?? "");
     for (const [at, token] of tokenize(
@@ -667,6 +681,7 @@ function alignGenius(
       count,
     ).entries()) {
       theirs.push({
+        sourceLine,
         word: token.word,
         voice: styleVoice(token.style, voices, styled),
         group: token.group,
@@ -688,6 +703,24 @@ function alignGenius(
   ))
     match.set(ours[i], theirs[j]);
   return { tokensOf, match, groupSize, theirs };
+}
+
+// Genius translations have no timestamps. Only pair complete lines with a single destination.
+export function fillGeniusTranslations(lines: CreatorLine[], original: string, english: string) {
+  const verses = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !isSectionLine(line));
+  const translated = verses(english);
+  if (!translated.length || translated.length !== verses(original).length) return lines;
+  const { tokensOf, match, theirs } = alignGenius(lines, original, new Map());
+  const sizes = new Map<number, number>();
+  for (const word of theirs) sizes.set(word.sourceLine, (sizes.get(word.sourceLine) ?? 0) + 1);
+  return lines.map((line, index) => {
+    const tokens = tokensOf[index];
+    if (!tokens.length || line.translation?.trim()) return line;
+    const source = match.get(tokens[0])?.sourceLine;
+    if (source === undefined || sizes.get(source) !== tokens.length ||
+        !tokens.every(token => match.get(token)?.sourceLine === source && match.get(token)?.word === token.word)) return line;
+    return { ...line, translation: translated[source] };
+  });
 }
 
 export interface MissingLine {
@@ -1425,6 +1458,7 @@ const shape = (line: CreatorLine) =>
 export function keepTimings(
   previous: CreatorLine[],
   next: CreatorLine[],
+  vocals: "previous" | "imported" = "previous",
 ): CreatorLine[] {
   const pool = new Map<string, CreatorLine[]>();
   for (const line of previous) {
@@ -1440,7 +1474,7 @@ export function keepTimings(
           translation: match.translation,
           romanization: match.romanization,
           ...(match.lineTiming && { lineTiming: match.lineTiming }),
-          ...(match.sungBy && { sungBy: match.sungBy }),
+          ...(vocals === "previous" && match.sungBy && { sungBy: match.sungBy }),
           units: line.units.map((unit, index) => ({
             ...unit,
             start: match.units[index].start,
@@ -1448,7 +1482,7 @@ export function keepTimings(
             ...(match.units[index].roman && {
               roman: match.units[index].roman,
             }),
-            ...(match.units[index].sungBy && {
+            ...(vocals === "previous" && match.units[index].sungBy && {
               sungBy: match.units[index].sungBy,
             }),
           })),
@@ -1460,8 +1494,6 @@ export function keepTimings(
 export function canSeed(lyrics: Lyrics) {
   return !lyrics.unison && ["Imported TTML", "Imported LRC", "Lyssna", "Apple Music", "lrc.red", "LRCLIB", "Spotify"].includes(lyrics.source);
 }
-
-const STYLE_INDEX = { first: 0, second: 1, third: 2 } as const;
 
 function attachTrailingPunctuation(line: CreatorLine): CreatorLine {
   const units: CreatorUnit[] = [];
@@ -1488,8 +1520,8 @@ export function fromLyrics(lyrics: Lyrics, {
   return sourceLines
     .flatMap((line, lineIndex): CreatorLine[] => {
       if (line.section) voices = voicesOf(line.section_singer ?? "");
-      const voiceFor = (style?: keyof typeof STYLE_INDEX) =>
-        style && voices.length > 1 ? voices[STYLE_INDEX[style]] : undefined;
+      const voiceFor = (style?: Word["sung_by"]) =>
+        style && voices.length > 1 ? voices[voiceStyleIndex(style) ?? -1] : undefined;
       const authored =
         lyrics.synced &&
         (lyrics.timing_kind !== "line" || lyrics.estimated_words) &&
@@ -1537,6 +1569,7 @@ export function fromLyrics(lyrics: Lyrics, {
           !perWord && { romanization: line.romanization }),
         ...(line.section && { part: line.section }),
         ...(line.section && line.section_singer && { singer: line.section_singer }),
+        ...(line.section && line.voiceColors && { voiceColors: line.voiceColors }),
         ...(voiceFor(line.sung_by) && { sungBy: voiceFor(line.sung_by) }),
       };
       return lineTiming || preserveSpans ? [lead] : splitBrackets(lead, lineIndex === firstLine).map(attachTrailingPunctuation);
@@ -2326,16 +2359,18 @@ export function splitUnit(
 export function splitMatching(
   lines: CreatorLine[],
   text: string,
-  cut: (text: string) => string[],
+  cut: (unit: CreatorUnit) => string[],
   ignoreCase: boolean,
 ): CreatorLine[] {
   const same = (other: string) =>
     ignoreCase ? other.toLowerCase() === text.toLowerCase() : other === text;
   return lines.map((line) => ({
     ...line,
-    units: line.units.flatMap((unit) =>
-      same(unit.text) ? divided(unit, cut(unit.text).filter(Boolean)) : [unit],
-    ),
+    units: line.units.flatMap((unit) => {
+      if (!same(unit.text)) return [unit];
+      const parts = cut(unit).filter(Boolean);
+      return parts.length > 1 ? divided(unit, parts) : [unit];
+    }),
   }));
 }
 
@@ -2345,14 +2380,14 @@ export function splitMatching(
  */
 export function splitAllWords(
   lines: CreatorLine[],
-  cut: (text: string) => string[],
+  cut: (unit: CreatorUnit) => string[],
 ): CreatorLine[] {
   let changed = false;
   const next = lines.map((line) => {
     let lineChanged = false;
     const units = line.units.flatMap((unit, index) => {
       if (unit.roman || unit.joined || line.units[index + 1]?.joined) return [unit];
-      const parts = cut(unit.text).filter(Boolean);
+      const parts = cut(unit).filter(Boolean);
       if (parts.length < 2) return [unit];
       lineChanged = true;
       return divided(unit, parts);
@@ -2726,13 +2761,24 @@ export function moveSectionHeading(lines: CreatorLine[], from: number, before: n
   return { lines: moved, positions, headingIndex };
 }
 
+function registerSinger(voices: string[], name: string) {
+  const existing = voices.find(voice => voice.toLowerCase() === name.toLowerCase());
+  if (existing) return existing;
+  voices.push(name);
+  return name;
+}
+
 /** `before` refers to the original list. Only headings in `sections` travel with the selection. */
 export function moveLines(lines: CreatorLine[], selected: ReadonlySet<number>, before: number,
   joinSection: boolean, sections: ReadonlySet<number>) {
   const moving: number[] = [];
   const remaining: number[] = [];
+  const sourceSections: number[] = [];
+  let source = -1;
   let start = 0;
-  lines.forEach((_, index) => {
+  lines.forEach((line, index) => {
+    if (line.part) source = index;
+    sourceSections.push(source);
     if (selected.has(index)) moving.push(index);
     else {
       if (index < before) start++;
@@ -2744,38 +2790,68 @@ export function moveLines(lines: CreatorLine[], selected: ReadonlySet<number>, b
   const target = joinSection ? lines[before] : undefined;
   if (joinSection && (!target?.part || sections.size)) return;
   const destination = joinSection ? before : sectionStart(lines, before - 1);
-  const headings = new Map<number, Pick<CreatorLine, "part" | "singer">>();
+  // Track heading identity even when a different line becomes its first lyric.
+  const headings = new Map<number, number>();
   for (const index of moving) {
-    const { part, singer } = lines[index];
-    if (!part || sections.has(index)) continue;
-    headings.set(index, {});
+    if (!lines[index].part || sections.has(index)) continue;
+    headings.set(index, -1);
     // A partial move leaves the heading on the next line in its original section.
     if (joinSection && index === before) continue;
     const end = sectionEnd(lines, index);
     let next = index + 1;
     while (next < end && selected.has(next)) next++;
     if (destination === index && before <= next && !sections.has(moving[0])) {
-      headings.set(moving[0], { part, singer });
-    } else if (next < end) headings.set(next, { part, singer });
+      headings.set(moving[0], index);
+    } else if (next < end) headings.set(next, index);
   }
   if (target?.part) {
-    headings.set(before, {});
-    headings.set(moving[0], { part: target.part, singer: target.singer });
+    headings.set(before, -1);
+    headings.set(moving[0], before);
   }
 
   const order = [...remaining.slice(0, start), ...moving, ...remaining.slice(start)];
   const secondSinger = target?.singer ? voicesOf(target.singer)[1] : undefined;
-  const firstSection = secondSinger ? lines.findIndex(line => line.part) : -1;
-  const next = order.map(index => {
+  let section = -1;
+  let headingAt = -1;
+  let voices: string[] = [];
+  const next: CreatorLine[] = [];
+  for (const index of order) {
     const line = lines[index];
-    const heading = headings.get(index) ?? line;
-    const { part, singer } = heading;
-    // An unsectioned v2 line has a duet side but no named singer yet.
-    const sungBy = secondSinger && index < firstSection && selected.has(index) && line.opposite && !line.sungBy
-      ? secondSinger : line.sungBy;
-    return part === line.part && singer === line.singer && sungBy === line.sungBy
-      ? line : { ...line, part, singer, sungBy };
-  });
+    const heading = headings.get(index) ?? index;
+    const { part, singer } = lines[heading] ?? {};
+    if (part) {
+      section = heading;
+      headingAt = next.length;
+      voices = voicesOf(singer ?? "");
+    }
+    const at = next.length;
+    next.push(part === line.part && singer === line.singer ? line : { ...line, part, singer });
+    const origin = sourceSections[index];
+    if (!selected.has(index) || origin === section) continue;
+
+    // Resolve an inherited lead before the line starts using its new section.
+    // Unsectioned v2 lines only have a duet side until they join a named duet.
+    let sungBy = line.sungBy;
+    if (!sungBy && line.units.length) {
+      sungBy = origin >= 0 ? voicesOf(lines[origin].singer ?? "")[0]
+        : line.opposite ? secondSinger : undefined;
+    }
+    const count = voices.length;
+    if (sungBy && headingAt >= 0) sungBy = registerSinger(voices, sungBy);
+    if (sungBy !== line.sungBy) next[at] = { ...next[at], sungBy };
+    if (headingAt < 0) continue;
+    if (line.units.some(unit => unit.sungBy)) {
+      const units = line.units.map(unit => {
+        if (!unit.sungBy) return unit;
+        const voice = registerSinger(voices, unit.sungBy);
+        return voice === unit.sungBy ? unit : { ...unit, sungBy: voice };
+      });
+      next[at] = { ...next[at], units };
+    }
+    if (voices.length !== count) {
+      next[headingAt] = { ...next[headingAt], singer: singerList(voices) };
+    }
+  }
   if (next.every((line, index) => line === lines[index])) return;
   return { lines: next, order, start, count: moving.length };
 }
@@ -3195,6 +3271,8 @@ export function lyricsDifferForPreview(before: CreatorLine[], after: CreatorLine
     if (original.part) beforeSinger = voicesOf(original.singer ?? "")[0];
     if (line.part) afterSinger = voicesOf(line.singer ?? "")[0];
     if (original === line) return false;
+    if (original.voiceColors !== line.voiceColors &&
+        JSON.stringify(original.voiceColors) !== JSON.stringify(line.voiceColors)) return true;
     if (original.background !== line.background || original.translation !== line.translation ||
         original.romanization !== line.romanization || original.units.length !== line.units.length) return true;
     if (original.lineTiming?.start !== line.lineTiming?.start || original.lineTiming?.end !== line.lineTiming?.end) return true;
@@ -3210,15 +3288,21 @@ export function lyricsDifferForPreview(before: CreatorLine[], after: CreatorLine
   });
 }
 
-export function toLyrics(lines: CreatorLine[]): Lyrics {
+export function songwriterNames(entries: MetaEntry[]) {
+  const writers = entries.filter(entry => entry.key.trim() === "songwriters");
+  // An explicitly cleared field must not pick up provider credits again.
+  return writers.length ? filled(writers.flatMap(entry => entry.values)) : undefined;
+}
+
+export function toLyrics(lines: CreatorLine[], songwriters?: string[]): Lyrics {
   const shown: Line[] = [];
   // Background vocals sit with the singer before them, as in the TTML file.
-  let leadOpposite = false;
+  let leadOpposite = lines.find(line => !line.background && line.units.length)?.opposite ?? false;
   let voices: string[] = [];
   for (const line of lines) {
     if (line.part) voices = voicesOf(line.singer ?? "");
     const voiceOf = (name?: string): Word["sung_by"] =>
-      name ? (["first", "second", "third"] as const)[voices.indexOf(name)] : undefined;
+      name ? voiceStyle(voices.indexOf(name)) : undefined;
     const voice = voiceOf(line.sungBy);
     if (!line.background && line.units.length) leadOpposite = line.opposite;
     const lineTiming = lineTimingOnly(line);
@@ -3270,11 +3354,12 @@ export function toLyrics(lines: CreatorLine[]): Lyrics {
       background: line.background,
       opposite: line.background ? leadOpposite : line.opposite,
       ...(voice && voice !== "first" && { sung_by: voice }),
-      ...(line.part && { section: normalizeSongPart(line.part), section_singer: line.singer }),
+      ...(line.part && { section: normalizeSongPart(line.part), section_singer: line.singer, voiceColors: line.voiceColors }),
     });
   }
   return {
     lines: shown,
+    songwriters,
     source: "TTML Creator",
     instrumental: false,
     synced: true,
@@ -3365,15 +3450,15 @@ function extras(line: CreatorLine): string {
     .join("");
 }
 
-/** Lyssna's own TTML attributes, such as who sings a section. */
-export const LYSSNA_NS = "https://lyssna.org/ns/ttml";
+export function untimedFormatTtml(lines: CreatorLine[]) {
+  const body = lines.map(line => {
+    const text = escape(textOf(line));
+    return `<p>${line.background ? `<span ttm:role="x-bg">${text}</span>` : text}</p>`;
+  }).join("");
+  return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>${body}</div></body></tt>`;
+}
 
-/** Apple-style TTML with line timing or authored word spans. */
-export function toTtml(
-  lines: CreatorLine[],
-  meta: SongMeta,
-  entries: MetaEntry[] = defaultMetadata(meta),
-): string {
+export function ttmlParagraphs(lines: CreatorLine[]) {
   type Paragraph = {
     lead?: CreatorLine;
     backgrounds: CreatorLine[];
@@ -3395,6 +3480,16 @@ export function toTtml(
     else paragraphs.push({ lead: line, backgrounds: [], section });
     section = undefined;
   }
+  return { paragraphs, wordTimed };
+}
+
+/** Apple-style TTML with line timing or authored word spans. */
+export function toTtml(
+  lines: CreatorLine[],
+  meta: SongMeta,
+  entries: MetaEntry[] = defaultMetadata(meta),
+): string {
+  const { paragraphs, wordTimed } = ttmlParagraphs(lines);
   // Each artist the sections name gets a voice of their own, in order;
   // voices that are groups ("A & B") share v1000, Apple's group voice.
   const used = new Set<string>(["v1"]);
@@ -3478,11 +3573,20 @@ export function toTtml(
         )
         .join("")
     : `<div begin="${formatTime(0)}" end="${formatTime(0)}"></div>`;
-  const songwriters = filled(
-    entries
-      .filter((entry) => entry.key.trim() === "songwriters")
-      .flatMap((entry) => entry.values),
-  );
+  const songwriters = songwriterNames(entries) ?? [];
+  const palette = voicePalette(lines);
+  const colorEntries: string[] = [];
+  for (const { section } of sections) {
+    if (!palette.size) break;
+    if (!section?.singer) continue;
+    for (const voice of voicesOf(section.singer)) {
+      const key = voiceKey(voice);
+      const color = palette.get(key);
+      if (!color) continue;
+      colorEntries.push(`<lyssna:voiceColor name="${escape(voice)}" color="${color}"/>`);
+      palette.delete(key);
+    }
+  }
   const metadata = [
     ...[...used, ...(opposite ? ["v2"] : [])]
       .filter((agent, index, all) => all.indexOf(agent) === index)
@@ -3491,6 +3595,7 @@ export function toTtml(
         (agent) =>
           `<ttm:agent type="${agent === "v1" ? "person" : "other"}" xml:id="${agent}"></ttm:agent>`,
       ),
+    ...colorEntries,
     ...[
       ...entries.filter((entry) => !RESERVED_META_KEYS.includes(entry.key.trim())),
       { key: "album", values: meta.album ? [meta.album] : [] },
@@ -3778,20 +3883,41 @@ export function setSection(
   );
 }
 
-/** Sets who sings the section starting at a line; blank clears it. */
+/** Keep implicit lead vocals and explicit word overrides attached to their boxes. */
 export function setSectionSinger(
   lines: CreatorLine[],
   index: number,
-  singer: string,
+  entries: readonly { original?: string; name: string }[],
 ): CreatorLine[] {
   const line = lines[index];
   if (!line?.part) return lines;
-  const name = singer.trim();
-  if ((line.singer ?? "") === name) return lines;
-  const { singer: _singer, ...rest } = line;
-  return lines.map((each, at) =>
-    at === index ? (name ? { ...rest, singer: name } : rest) : each,
-  );
+  const previous = voicesOf(line.singer ?? "");
+  const renamed = new Map<string, string>();
+  const names: string[] = [];
+  for (const entry of entries) {
+    const name = artistNames(entry.name).join(" & ");
+    if (!name) continue;
+    if (entry.original) renamed.set(entry.original, name);
+    if (!names.includes(name)) names.push(name);
+  }
+  if (names.length === previous.length && previous.every((name, i) => name === names[i] && renamed.get(name) === name))
+    return lines;
+  const singer = singerList(names) || undefined;
+  const resolve = (name: string) => renamed.get(name) ?? (names.includes(name) ? name : undefined);
+  const next = lines.slice();
+  const end = sectionEnd(lines, index);
+  for (let at = index; at < end; at++) {
+    const current = lines[at];
+    const voice = resolve(current.sungBy ?? previous[0]) ?? names[0];
+    const sungBy = voice === names[0] ? undefined : voice;
+    const units = current.units.map(unit => {
+      if (!unit.sungBy) return unit;
+      const own = resolve(unit.sungBy);
+      return { ...unit, sungBy: own === voice ? undefined : own };
+    });
+    next[at] = { ...current, ...(at === index && { singer }), sungBy, units };
+  }
+  return next;
 }
 
 /** The voices the section around a line names; empty when it names fewer than two. */
@@ -3806,22 +3932,102 @@ export function sectionVoices(lines: CreatorLine[], index: number): string[] {
   return [];
 }
 
-export function duetsFromSingers(lines: CreatorLine[], mainArtist: string): CreatorLine[] {
-  const main = mainArtist.trim().toLowerCase();
-  if (!main) return lines;
-  let voices: string[] = [];
-  return lines.map((line) => {
-    if (line.part !== undefined) voices = line.singer ? voicesOf(line.singer) : [];
-    const singer = line.sungBy ?? voices[0];
-    if (!singer) return line;
-    const opposite = singer.trim().toLowerCase() !== main;
-    return opposite === line.opposite ? line : { ...line, opposite };
+const singerKey = (name: string) => plain(name.normalize("NFKD").replace(/\p{M}/gu, ""));
+// Nicknames that can't be recovered from spelling alone. Only match credited artists.
+const singerAliases = new Map([["numi", "nihmune"]]);
+
+export function duetsFromSingers(lines: CreatorLine[], artists: readonly { name: string }[], suggest: boolean): CreatorLine[] {
+  if (!artists.length) return lines;
+  const credits = artists.map(({ name }, rank) => ({
+    name, rank, key: singerKey(name), parts: name.split(/[^\p{L}\p{N}]+/u).map(singerKey),
+  }));
+  const match = (name: string) => {
+    const key = singerKey(name);
+    if (!key) return;
+    const exact = credits.find(artist => artist.name.toLowerCase() === name.toLowerCase());
+    if (exact) return exact;
+    const normalized = credits.filter(artist => artist.key === key);
+    if (normalized.length) return normalized.length === 1 ? normalized[0] : undefined;
+    const alias = singerAliases.get(key);
+    if (alias) {
+      const credited = credits.find(artist => artist.key === alias);
+      if (credited) return credited;
+    }
+    // Require a unique complete name fragment, e.g. Bao or Neuro, never "Ann" in "Joanne".
+    if (key.length < 3 || ["the", "all", "both", "and"].includes(key)) return;
+    const candidates = credits.filter(artist => artist.parts.includes(key));
+    return candidates.length === 1 ? candidates[0] : undefined;
+  };
+  type Voice = { name: string; rank: number };
+  const resolved = new Map<string, Voice>();
+  const resolve = (raw: string) => {
+    const cached = resolved.get(raw);
+    if (cached) return cached;
+    const members = artistNames(raw).map(name => match(name) ?? { name, rank: Infinity });
+    if (suggest) members.sort((a, b) => a.rank - b.rank);
+    const voice = {
+      name: [...new Set(members.map(member => member.name))].join(" & ") || raw,
+      rank: members[0]?.rank ?? Infinity,
+    };
+    resolved.set(raw, voice);
+    return voice;
+  };
+  let originalLead: Voice | undefined;
+  let lead: Voice | undefined;
+  const leads: { index: number; name: string; primary: boolean; opposite: boolean }[] = [];
+  const tagged = lines.map((line, index) => {
+    let singer = line.singer;
+    if (line.part) {
+      const voices = voicesOf(singer ?? "").map(resolve);
+      originalLead = voices[0];
+      if (suggest) voices.sort((a, b) => a.rank - b.rank);
+      lead = voices[0];
+      const names = [...new Set(voices.map(voice => voice.name))];
+      if (names.length) singer = singerList(names);
+    }
+    // Genius styling refers to the original order. Keep implicit vocals attached
+    // to their singer even if Spotify orders the voices differently.
+    const voice = line.sungBy ? resolve(line.sungBy) : originalLead;
+    const sungBy = !line.sungBy && voice?.name === lead?.name ? undefined : voice?.name;
+    if (suggest && voice && !line.background && line.units.length) {
+      leads.push({ index, name: voice.name.toLowerCase(), primary: voice.rank === 0, opposite: false });
+    }
+    const units = line.units.some(unit => unit.sungBy) ? line.units.map(unit => {
+      if (!unit.sungBy) return unit;
+      const name = resolve(unit.sungBy).name;
+      return name === unit.sungBy ? unit : { ...unit, sungBy: name };
+    }) : line.units;
+    return singer === line.singer && sungBy === line.sungBy && units === line.units
+      ? line : { ...line, singer, sungBy, units };
+  });
+  if (!leads.length) return tagged;
+
+  // Work outward from the first primary vocal so guest intros alternate into it.
+  // Without a primary vocal, start the first named lead on the main side.
+  const anchor = Math.max(0, leads.findIndex(lead => lead.primary));
+  for (const step of [-1, 1]) {
+    for (let i = anchor + step; i >= 0 && i < leads.length; i += step) {
+      const previous = leads[i - step];
+      const current = leads[i];
+      current.opposite = !current.primary &&
+        (current.name === previous.name ? previous.opposite : !previous.opposite);
+    }
+  }
+  for (const { index, opposite } of leads) {
+    if (tagged[index].opposite !== opposite) tagged[index] = { ...tagged[index], opposite };
+  }
+
+  // Match the preview's lead/background pairing without changing who sings each part.
+  let side = tagged.find(line => !line.background && line.units.length)?.opposite ?? false;
+  return tagged.map(line => {
+    if (!line.background && line.units.length) side = line.opposite;
+    return line.background && line.opposite !== side ? { ...line, opposite: side } : line;
   });
 }
 
-export function linesFromGenius(styled: string, mainArtist: string): CreatorLine[] {
+export function linesFromGenius(styled: string, artists: readonly { name: string }[], suggest: boolean): CreatorLine[] {
   const parsed = parseText(geniusBackgrounds(unmark(namedVerses(styled))));
-  return duetsFromSingers(applySections(parsed, styled) ?? parsed, mainArtist);
+  return duetsFromSingers(applySections(parsed, styled) ?? parsed, artists, suggest);
 }
 
 /** Which voice sings a line, by its place in the section's list (0 is the first). */

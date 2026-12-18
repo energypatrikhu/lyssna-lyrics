@@ -1,4 +1,5 @@
-import { artistNames, voicesOf } from "../creator/song-parts";
+import { artistNames, singerSeparator, voicesOf, voiceStyleIndex } from "../creator/song-parts";
+import { voiceKey, voicePalette } from "../creator/voice-palette";
 import type { Line, Word } from "./types";
 
 const SOLO_SEEDS = [
@@ -28,17 +29,6 @@ const GROUP_TIERS: readonly [number, number][] = [
   [0.85, 0.115],
   [0.77, 0.16],
 ];
-
-function voiceStyleIndex(sungBy?: string): number | undefined {
-  if (!sungBy) return undefined;
-  if (sungBy === "first") return 0;
-  if (sungBy === "second") return 1;
-  if (sungBy === "third") return 2;
-  const match = /^voice-(\d+)$/.exec(sungBy);
-  if (!match) return undefined;
-  const parsed = Number(match[1]);
-  return parsed >= 1 ? parsed - 1 : undefined;
-}
 
 function oklchToLinearRgb(l: number, c: number, hueDeg: number): [number, number, number] {
   const rad = (hueDeg * Math.PI) / 180;
@@ -122,31 +112,11 @@ export interface LineVoice {
   headingVoices?: readonly HeadingVoice[];
 }
 
-function voiceKey(voice: string): string {
-  const names = artistNames(voice)
-    .map((name) => name.toLowerCase())
-    .sort();
-  return names.length ? names.join(" & ") : voice.trim().toLowerCase();
-}
-
 function headingParts(singer: string): { name: string; before: string }[] {
-  const trimmed = singer.trim();
-  if (!trimmed) return [];
-  if (trimmed.includes(",")) {
-    return voicesOf(trimmed).map((name, index) => ({
-      name,
-      before: index === 0 ? "" : ", ",
-    }));
-  }
-  const voices = voicesOf(trimmed);
-  if (voices.length <= 1) return [{ name: trimmed, before: "" }];
-  const separators: string[] = [];
-  for (const match of trimmed.matchAll(/\s*(?:&|\band\b)\s*/gi)) {
-    separators.push(match[0]);
-  }
+  const voices = voicesOf(singer);
   return voices.map((name, index) => ({
     name,
-    before: index === 0 ? "" : (separators[index - 1] ?? " & "),
+    before: singerSeparator(index, voices.length),
   }));
 }
 
@@ -159,8 +129,23 @@ export function wordVoiceRgb(
   return voiceRgbs[index];
 }
 
+/** Keep pale singer colors distinct from white without amplifying the glow.
+ * Measure the channel differences in the same sRGB space as the text mix.
+ * Limit the boost for near-neutral colors so gray lyrics stay bright. */
+export function singerInkWeight(rgb: string): string {
+  const [r, g, b] = rgb.split(" ").map(Number);
+  const distance = Math.sqrt(
+    0.2126 * (255 - r) ** 2 + 0.7152 * (255 - g) ** 2 + 0.0722 * (255 - b) ** 2,
+  );
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  const limit = 25 + 30 * Math.min(1, spread / 64);
+  // Aim for a weighted difference of 34 levels after mixing with white.
+  return `${Math.round(Math.max(25, Math.min(limit, 3400 / Math.max(1, distance))))}%`;
+}
+
 /** Assigns a consistent RGB colour per distinct singer/group across the song. */
-export function resolveSongVoices(lines: readonly (Pick<Line, "section" | "section_singer"> & { sung_by?: string })[]): LineVoice[] {
+export function resolveSongVoices(lines: readonly (Pick<Line, "section" | "section_singer" | "voiceColors"> & { sung_by?: string })[]): LineVoice[] {
+  const overrides = voicePalette(lines);
   const palette = new Map<string, string>();
   let soloIndex = 0;
   let groupIndex = 0;
@@ -171,6 +156,8 @@ export function resolveSongVoices(lines: readonly (Pick<Line, "section" | "secti
     if (!rgb) {
       const isGroup = artistNames(voice).length > 1;
       rgb = isGroup ? groupColorAt(groupIndex++) : soloColorAt(soloIndex++);
+      const custom = overrides.get(key);
+      if (custom) rgb = custom.slice(1).match(/../g)!.map(channel => parseInt(channel, 16)).join(" ");
       palette.set(key, rgb);
     }
     return rgb;

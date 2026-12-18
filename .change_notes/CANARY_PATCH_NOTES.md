@@ -1,5 +1,328 @@
 # Lyssna Lyrics patch notes
 
+## v1.6.0-ebdbabe
+
+### ✨ Highlights
+
+- **Check (Beta)** in TTML Creator automatically sends timed draft lyrics to Lyssna for a formatting check 900 ms after you stop editing. See the error count or status on the toolbar and open Check to review suggestions.
+
+## v1.6.0-412bc31
+
+### ✨ Highlights
+
+- **Submit to Lyssna** and **Resend for review** now check formatting first. Review the results and confirm before uploading, even when the check finds no issues.
+
+## v1.6.0-140a21d
+
+### ✨ Highlights
+
+- In **TTML Creator**, open **Check formatting (beta)** beside Submit to see Lyssna's errors and warnings. You can pin or unpin it under **Settings > Shortcuts > Files**.
+- Jump to a flagged line or apply a suggested correction that fits inside one word or syllable without changing its timing.
+- Choose the clean or explicit recording and dispute eligible errors with an optional note for the reviewer. If formatting blocks a Creator upload, the report opens automatically.
+
+## v1.6.0-85489fa
+
+### ✨ Highlights
+
+- Open **What's New > Sync queue** to browse requested songs, play linked Spotify tracks and claim a song for 24 hours. Manage your claims under **My claims**.
+- In **TTML Creator > Genius**, choose **Fill missing English translations** to fill matching lines while keeping existing translations.
+
+### ✍️ TTML Creator
+
+- Signed-in users can fetch lyrics and romanizations through Lyssna. **Fix lyrics from Genius** sends draft lines to Lyssna for alignment.
+- Uploading a new version of an open submission now refreshes **Sync feedback** and confirms when the submission was updated.
+
+### 🔍 Reviewing
+
+- Use **Compare TTML** to check a submission against Apple Music, an earlier version or a TTML file. See timing offsets, match percentages and line changes.
+- Reviewers can mark high-quality Apple word syncs in the sync queue and undo marks in **Marked high quality**.
+- Review warns you if Lyssna records a decision on a different revision.
+
+## v1.6.0-9e5ed26
+
+### ✨ Highlights
+
+- **Approve with edits** now saves your corrections on the same submission before approval, with credit for your edits.
+- Open **Version history** in Review to see who uploaded each version and when. While holding the review lock, you can replace, insert or remove a line and save a new version for review.
+
+### 🔍 Reviewing
+
+- The queue's activity icon now includes reviewer edits and line restorations. Submission details show which app sent the lyrics when available.
+- Hover over the reviewer avatar in lyric credits to see how many times they approved, requested changes or rejected submissions for the song in total.
+
+## v1.6.0-78cc01f
+
+### ✨ Highlights
+
+- **TTML Creator** can now resend edits to your pending submission for the same song, even if a reviewer hasn't clicked **Request changes**.
+
+## v1.6.0-1fe8f0d
+
+### ✨ Highlights
+
+- TTML Creator and **Syllables** playback now suggest splits for common initials and numbered abbreviations, including **O/G**, **3/D**, **V/I/P** and **U./S./A.** Fast words stay whole.
+
+## v1.6.0-901990b
+
+### ✨ Highlights
+
+- TTML Creator and playback now suggest more natural compound splits such as **slip/stream**, **main/stream**, **back/street** and **book/shelf**.
+
+## v1.6.0-867328b
+
+### ✨ Highlights
+
+- **Open Genius in browser** now keeps your current TTML Creator view open and skips the prompt to paste lyrics.
+
+## v1.6.0-7216368
+
+### ✨ Highlights
+
+- Type `:sob:` to insert 😭 in review comments, decision notes and **Sync Feedback** replies. Type a colon and two letters to see suggestions, then use the arrow keys and Enter or Tab to choose one.
+
+## v1.6.0-8b3c122
+
+### ✨ Highlights
+
+- **Remember custom splits** in TTML Creator now saves only your changes. Accepting a suggested split keeps the word eligible for future dictionary updates.
+
+## v1.6.0-5e1ac15
+
+### ✨ Highlights
+
+- Use **TTML Creator > Settings > Timing > Forget all splits** to restore default syllable suggestions on this device. Existing drafts stay unchanged.
+- Creator and playback now keep "meow" whole by default.
+
+## v1.6.0-34e52f5
+
+### ✨ Highlights
+
+- Long song titles in **Review** now stay on one line and end in ... when space runs out. Hover to see the full title.
+
+## v1.6.0-5029c8f
+
+### ✨ Highlights
+
+- A small green speech bubble in **Review > Priority** and **Backlog** shows when a reviewer has already commented or made a decision on a submission.
+
+## v1.6.0-10ff3dd
+
+### ✨ Highlights
+
+- **Written by** now shows songwriter credits from your **TTML Creator** draft in previews and after you close the editor.
+
+## v1.6.0-92fa027
+
+### ✨ Highlights
+
+- **Syllables** now works with LRCLIB lyrics. Lyssna and Unison syncs keep their original syllables.
+
+## v1.6.0-9917074
+
+### ✨ Highlights
+
+- **Syllables** now preserves community syncs, including Lyssna and Unison. Automatic splitting of existing word syncs only applies to Apple Music and lrc.red.
+
+## v1.6.0-b008380
+
+### ✨ Highlights
+
+- Choose **Off**, **Words**, or **Syllables** for **Experimental word sync** under **Lyrics > Timing and scrolling**.
+- In **Syllables** mode, enable **Auto split syllables on existing word syncs** to add syllables during playback. When applied, **(+ syllable splits)** replaces **(+ extra splits)** beside the provider.
+
+## v1.6.0-503c2d2
+
+### ✨ Highlights
+
+- **Experimental word sync** now highlights syllables in line-synced and plain lyrics using TTML Creator's split guide and your saved splits. Fast words stay whole, and songs with existing word timing keep it.
+
+## v1.6.0-1060cc7
+
+### ✨ Highlights
+
+- **TTML Creator** now splits words into syllables automatically in new drafts. Very fast words stay whole. Turn off **Auto-split new drafts** under **Settings > Timing** to split manually. Existing drafts stay unchanged.
+
+## v1.6.0-bf9ec17
+
+### ✨ Highlights
+
+- **TTML Creator** now suggests **e/ver**, **wha/te/ver**, **up/loa/ding**, and 37 other revised splits that start syllables with a consonant where possible.
+
+## v1.6.0-5215043
+
+### ✨ Highlights
+
+- **TTML Creator** now suggests fewer syllable splits for shorter words and keeps words under 240 ms whole. You can still split them manually.
+- **Split all syllables** considers each word's timing, even when the same word appears at different speeds.
+- Updated 289 default splits, including **ac/ross** and **eve/ry/thing**, and added **a/gain** to the dictionary.
+
+## v1.6.0-c2ecba2
+
+### ✨ Highlights
+
+- **Spotify Tweaks > Playlists > Playlist cover art** now preloads covers when Spotify starts so they appear faster the first time you open **Add to playlist**.
+
+## v1.6.0-3c8bf50
+
+### ✨ Highlights
+
+- Pale singer colors stand out more in playback, including on individual words. Vivid colors keep their existing glow.
+
+## v1.6.0-65e1c7d
+
+### ✨ Highlights
+
+- Reduced one-pixel jumps in finished words while the rest of the line is still playing.
+
+## v1.6.0-0152a9b
+
+### ✨ Highlights
+
+- Finished words now settle into their final position as movement ends, reducing the small jump several words later while the glow fades.
+
+## v1.6.0-ccd3fe3
+
+### ✨ Highlights
+
+- With the **Lyssna** animator, finished words now settle at their normal height and size without bouncing while the rest of the line plays.
+
+## v1.6.0-3b789c5
+
+### ✨ Highlights
+
+- Singer colors now fade smoothly back to normal playback as you move off an active line, reducing sudden brightness changes in the lettering.
+
+## v1.6.0-cc6785b
+
+### ✨ Highlights
+
+- The word highlight and singer glow now fade back in together when you move off an active lyric, reducing flashes mid-word.
+
+## v1.6.0-c37a7da
+
+### ✨ Highlights
+
+- Fixed a burst of intense singer color when you move the pointer off an active lyric or keep it there as the line ends.
+
+## v1.6.0-2a243d3
+
+### ✨ Highlights
+
+- When you hover over an active line, the singer color now follows each letter's shape, including strokes that extend beyond the usual text area.
+
+## v1.6.0-56cd8fa
+
+### ✨ Highlights
+
+- Hovering over an active lyric now gives each letter a softer, more even singer color. The glow fades quickly outside the lettering.
+
+## v1.6.0-23af6d0
+
+### ✨ Highlights
+
+- Hovering over an active line now shows a wider singer-colored glow. The color fills each letter while the timing sweep stays visible.
+
+## v1.6.0-c6fda96
+
+### ✨ Highlights
+
+- **Rainbow** now paints farther around tall and slanted characters. Song titles reserve extra room at both ends as the font size increases.
+
+## v1.6.0-f4f6280
+
+### ✨ Highlights
+
+- Fixed **Rainbow** clipping the edges of slanted letters and numbers in song titles, artist names, and years.
+
+## v1.6.0-6fb451a
+
+### ✨ Highlights
+
+- Hovering over an actively sung line now gives it a steady glow without white patches following individual letters. Word timing and movement continue during hover.
+
+## v1.6.0-71c70d8
+
+### ✨ Highlights
+
+- Hovering over an active lyric now lights up the whole line more evenly, including line-synced lyrics. Bright singer colors have a slightly softer glow.
+
+## v1.6.0-2d28e85
+
+### ✨ Highlights
+
+- Click **Add singer** in **TTML Creator** to see available singers. Suggestions narrow as you type and stay open for the next singer. The separate arrow is gone.
+
+## v1.6.0-943e55a
+
+### ✨ Highlights
+
+- Fixed a brief white flash when a word started highlighting before its singer color appeared.
+- In **TTML Creator**, **Add singer** now matches the singer boxes. Commas and "&" stay with the preceding singer when the list wraps.
+
+## v1.6.0-eaaa7f0
+
+### ✨ Highlights
+
+- **TTML Creator** now opens the color picker below the singer list. Choose a preset, adjust the shade and hue, or paste a hex code. The pipette still opens your system color picker.
+
+## v1.6.0-a0a61c5
+
+### ✨ Highlights
+
+- Click a section heading in **TTML Creator** and choose a color beside any singer or group. **Save section** applies that color throughout the song. Use the reset arrow to restore automatic colors.
+- TTML exports carry custom colors as optional metadata. Lyssna reads them on import, and other players can ignore them.
+
+## v1.6.0-c885d18
+
+### ✨ Highlights
+
+- **Use suggested Duet** now switches sides when the lead singer changes. The first Spotify artist always takes the main side. Background vocals stay with their lead, even when someone else sings them.
+- To update a saved draft, choose **Genius > Apply suggested Duet**.
+
+## v1.6.0-91b6dbb
+
+### ✨ Highlights
+
+- In **TTML Creator**, drag singer boxes to reorder a section or edit their names in place. **Add singer** suggests voices already used in the song and artists credited on Spotify.
+- The final **&** separates the last two singers automatically. Shared vocals explicitly grouped by Genius stay in one box.
+- Lyric previews and local TTML imports now keep voice assignments beyond the third singer.
+- Selecting text in a dialog and releasing the mouse outside it no longer closes the dialog.
+
+## v1.6.0-856b584
+
+### ✨ Highlights
+
+- In **TTML Creator**, click a word in any line to clear selected lines, words and spaces. The clicked word stays active for timing. This also works with split readings and spectrogram words.
+
+## v1.6.0-3f215c3
+
+### ✨ Highlights
+
+- Click outside an open **TTML Creator** menu to close it and use the next control in one click. This works with Genius, Export, Add field and the word, line and section menus.
+
+## v1.6.0-2daf73d
+
+### ✨ Highlights
+
+- **TTML Creator** now matches shortened Genius singer names to full Spotify credits when importing sections, including on first open.
+- **Use suggested Duet** is on by default under **Settings > Vocals**. The first Spotify artist stays on the main side and the remaining artists alternate sides in credit order.
+- For saved drafts, choose **Genius > Apply suggested Duet** to update singers and sides without replacing your lyrics or timings. You can undo the change.
+- The **BG** and **v2** buttons now read **Background** and **Duet**.
+
+## v1.6.0-6ace016
+
+### ✨ Highlights
+
+- **TTML Creator** keeps line and word singer assignments when you drag lyrics between sections. Missing singers join the end of the destination's singer list.
+
+## v1.6.0-3a274e8
+
+### ✨ Highlights
+
+- **TTML Creator** skips undo steps for unchanged timings. Undo and redo also return you to the word or reading you timed.
+- Click a word in the only selected line to deselect that line. Multi-line selections stay intact.
+- Seek on the song waveform, spectrogram or ruler to clear selected lines, words, spaces and text.
+
 ## v1.6.0
 
 ### Lyssna Lyrics 1.6.0 is out 🎉

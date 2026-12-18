@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, ExternalLink, FilePenLine, Play, RefreshCw, UserRound, X } from "lucide-react";
 import type { Host } from "./host";
+import { SyncQueue } from "./sync-queue";
+import { useEmojiShortcodes } from "./creator/emoji-shortcodes";
 import { cachedLyssnaProfile, hasLyssnaSession, readLyssnaProfile, subscribeLyssnaAccount } from "./lyssna-account";
 import { readActAs, subscribeActAs, type ActAs } from "./lyssna-act-as";
 import { lyssnaProfileUrl, SongSheetContext, SongSheetScope } from "./song-sheet";
@@ -76,6 +78,7 @@ function FeedbackReply({ submission, onSent }: { submission: ReviewSubmission; o
   const inFlight = useRef(false);
   const text = draft.trim();
   const tooLong = new TextEncoder().encode(text).length > 4000;
+  const emoji = useEmojiShortcodes(value => { setDraft(value); setError(undefined); });
 
   async function send() {
     if (!text || tooLong || inFlight.current) return;
@@ -97,7 +100,8 @@ function FeedbackReply({ submission, onSent }: { submission: ReviewSubmission; o
   return <div className="whats-new-feedback-reply">
     <form className="review-reply" onSubmit={event => { event.preventDefault(); void send(); }}>
       <textarea aria-label="Reply to the reviewer" placeholder="Reply to the reviewer…" maxLength={4000} rows={2}
-        value={draft} readOnly={sending} onChange={event => { setDraft(event.target.value); setError(undefined); }} />
+        value={draft} readOnly={sending} {...emoji.props} />
+      {emoji.menu}
       <button type="submit" disabled={sending || !text || tooLong}>{sending ? "Sending…" : "Send reply"}</button>
     </form>
     {(error || tooLong) && <p className="review-notice" role="alert">{error ?? "This reply is too long. Shorten it and try again."}</p>}
@@ -462,7 +466,7 @@ function SyncFeedback({ host, active, actingAs, notifications, entries, hasOlder
 }
 
 const whatsNewTabKey = "lyssna-lyrics.whats-new-tab";
-type WhatsNewTab = "releases" | "feedback";
+type WhatsNewTab = "releases" | "feedback" | "queue";
 
 export function WhatsNewPanel({ host, active, onClose, openNative, releaseBadge, notifications, onEdit, onReview, onPlay }: {
   host: Host; active: boolean; onClose(): void; openNative(): void; notifications: LyssnaNotifications;
@@ -471,7 +475,10 @@ export function WhatsNewPanel({ host, active, onClose, openNative, releaseBadge,
   onEdit(open: ReviewOpen): void; onPlay(uri: string, ms?: number): Promise<void>;
 }) {
   const [tab, setTab] = useState<WhatsNewTab>(() => {
-    try { if (localStorage.getItem(whatsNewTabKey) === "feedback") return "feedback"; }
+    try {
+      const saved = localStorage.getItem(whatsNewTabKey);
+      if (saved === "feedback" || saved === "queue") return saved;
+    }
     catch { /* Use the default tab. */ }
     return "releases";
   });
@@ -494,7 +501,10 @@ export function WhatsNewPanel({ host, active, onClose, openNative, releaseBadge,
         onClick={() => selectTab("releases")}>Spotify releases</button>
       <button type="button" className={tab === "feedback" ? "active" : ""} aria-pressed={tab === "feedback"}
         onClick={() => selectTab("feedback")}>Sync feedback{unread > 0 && ` (${unread > 99 ? "99+" : unread})`}</button>
+      <button type="button" className={tab === "queue" ? "active" : ""} aria-pressed={tab === "queue"}
+        onClick={() => selectTab("queue")}>Sync queue</button>
     </div>
+    {active && tab === "queue" && <SyncQueue onPlay={onPlay} acting={!!actingAs} resetScroll={resetScroll} />}
     <WhatsNewReleases host={host} active={active && tab === "releases"} scroll={scroll} openNative={openNative} releaseBadge={releaseBadge} />
     <SyncFeedback key={actingAs?.id ?? "self"} host={host} active={active && tab === "feedback"} actingAs={actingAs}
       notifications={notifications} entries={entries} hasOlder={!!before} onEdit={onEdit} onReview={onReview} onPlay={onPlay} resetScroll={resetScroll} />

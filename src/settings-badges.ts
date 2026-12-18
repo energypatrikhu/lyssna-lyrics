@@ -7,7 +7,14 @@ const badgeLifetime = 24 * 60 * 60 * 1000;
 // Use the SettingRow key or source:<id>. For submenu rows, list their entry rows as parents.
 const revisions: Record<string, { revision: number; label?: "Updated"; parents?: readonly string[] }> = {
   ...Object.fromEntries(shortcutGroups.flatMap(([, group]) => group.map(([id]) => [shortcutBadge(id), { revision: 1 }]))),
+  [shortcutBadge("formatCheck")]: { revision: 2, label: "Updated" },
   "creator-pin-reset": { revision: 1 },
+  "creator-suggest-duet": { revision: 2, label: "Updated" },
+  "creator-auto-split": { revision: 1 },
+  "creator-forget-splits": { revision: 1 },
+  experimental_word_sync: { revision: 4, label: "Updated" },
+  split_existing_words: { revision: 3, label: "Updated" },
+  lyrics_sections: { revision: 1, label: "Updated" },
   "diagnostic-log": { revision: 1, label: "Updated" },
   size: { revision: 4, label: "Updated" },
   ttml_creator: { revision: 1, label: "Updated" },
@@ -20,6 +27,7 @@ const revisions: Record<string, { revision: number; label?: "Updated"; parents?:
   "source:unison": { revision: 1 },
   performanceIdleLayers: { revision: 1, parents: ["enhanceSpotifyPerformance"] },
   disablePeek: { revision: 1, label: "Updated" },
+  showPlaylistMenuCoverArt: { revision: 1, label: "Updated" },
   deferMarketplaceCatalog: { revision: 4, label: "Updated", parents: ["enhanceSpotifyPerformance"] },
   lyrics_visualiser: { revision: 1, label: "Updated" },
   lyrics_rainbow: { revision: 2, label: "Updated" },
