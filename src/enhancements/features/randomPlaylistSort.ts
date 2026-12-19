@@ -1,12 +1,14 @@
+import { readSettings, settingsEvent } from "../../settings";
+import { listRecordedTracks, recordingPercent } from "../../creator/captured-replay";
 import { playbackIsLocal, requireLocalPlayback } from "../../spotify-connect";
 import { spicetify, spotikit, type Host } from "../../host";
 import { getSetting, subscribeSettings } from "../config";
 import { useVisibleEncoreMenuOrder } from "../dom";
 import { rowProps, rowSelector } from "./unavailableTrackMenu";
 
-type Sort = { field: string; order: string; lyssnaRandomSeed?: number };
+type Sort = { field: string; order: string; lyssnaRandomSeed?: number; lyssnaRecorded?: "asc" | "desc" };
 type Query = { sort?: Sort; offset?: number; limit?: number; [key: string]: unknown };
-type Track = { uri?: string; uid?: string; isPlayable?: boolean; isBanned?: boolean; is19PlusOnly?: boolean; metadata?: Record<string, string> };
+type Track = { duration?: number | { milliseconds?: number }; duration_ms?: number; uri?: string; uid?: string; isPlayable?: boolean; isBanned?: boolean; is19PlusOnly?: boolean; metadata?: Record<string, string> };
 type Rows = Record<string, unknown> & { totalLength: number };
 type PlaylistEntry = Track | null | undefined;
 type LegacyRows = Rows & { items: PlaylistEntry[]; mayHaveMore?: boolean };
@@ -27,7 +29,7 @@ type SortControl = { sortState?: Sort | null; setSortState(sort: Sort): void };
 
 const playlistUri = /^spotify:playlist:([A-Za-z0-9]{22})$/;
 const playlistPath = /^\/playlist\/([A-Za-z0-9]{22})(?:[?#]|$)/;
-const randomPlaybackContext = /^spotify:trackset:Lyssna Random ([A-Za-z0-9]{22}) [\da-f-]{36}$/;
+const randomPlaybackContext = /^spotify:trackset:Lyssna (?:Random|Recorded) ([A-Za-z0-9]{22}) [\da-f-]{36}$/;
 const triggerSelector = 'button[aria-controls^="sortboxlist-"]';
 const randomRow = "data-lyssna-random-option";
 const randomActive = "data-lyssna-random-sort";
@@ -55,7 +57,7 @@ function matchesPlaylistItem(row: HTMLElement, playlist: string, uid: string) {
 function sortControl(trigger: HTMLElement, playlist: string) {
   let controller: SortControl | undefined;
   let matchesPlaylist = false;
-  for (const props of rowProps(trigger, 75)) {
+  for (const props of rowProps(trigger, 75, true)) {
     const value = props.value as (SortControl & { list?: { uri?: string }; playlist?: { metadata?: { uri?: string } } }) | undefined;
     const uri = value?.list?.uri ?? value?.playlist?.metadata?.uri ?? props.uri;
     if (typeof uri === "string" && playlistUri.test(uri)) {
@@ -67,13 +69,42 @@ function sortControl(trigger: HTMLElement, playlist: string) {
   }
 }
 
-function styleRandomOption(option: HTMLButtonElement, sample: Element, selected: boolean, viewChoice?: Element) {
+// Spotify keeps a native field selected underneath custom sorting. Mirror
+// its Encore indicator without moving a node owned by Spotify's React tree.
+function syncRecordedArrow(column: HTMLElement, button: HTMLButtonElement, direction: Sort["lyssnaRecorded"]) {
+  const order = direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none";
+  if (column.getAttribute("aria-sort") !== order) column.setAttribute("aria-sort", order);
+  const existing = button.querySelector("svg");
+  if (!direction) { existing?.remove(); return; }
+  // Duration puts the arrow before the clock. Text columns put it last.
+  const native = column.parentElement?.querySelector(
+    ':scope > [aria-sort]:not([aria-sort="none"], .lyssna-recorded-header) .main-trackList-sortable > svg[style*="--text-bright-accent"]',
+  );
+  const sourceOrder = native?.closest("[aria-sort]")?.getAttribute("aria-sort") ?? "descending";
+  if (existing?.dataset.sourceOrder === sourceOrder && existing.dataset.native === String(!!native)) return;
+  const arrow = native ? native.cloneNode(true) as SVGSVGElement : document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  if (!native) {
+    // The active field can be hidden in a narrow playlist.
+    arrow.setAttribute("viewBox", "0 0 16 16");
+    arrow.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(arrow.namespaceURI, "path");
+    path.setAttribute("d", "M2 6h12l-6 6Z");
+    arrow.append(path);
+  }
+  arrow.dataset.sourceOrder = sourceOrder;
+  arrow.dataset.native = String(!!native);
+  existing?.remove();
+  button.append(arrow);
+}
+
+function styleSortOption(option: HTMLButtonElement, name: string, sample: Element, selected: boolean, viewChoice?: Element) {
+  option.dataset.sortLabel = name;
   option.className = (selected ? viewChoice ?? sample : sample).className;
   option.setAttribute("aria-checked", String(selected));
   option.replaceChildren(...[...sample.children].map(node => node.cloneNode(true)));
   const label = option.querySelector('[data-encore-id="text"]');
-  if (label) label.textContent = "Random";
-  else option.textContent = "Random";
+  if (label) label.textContent = name;
+  else option.textContent = name;
   if (!selected) return;
   const trailing = viewChoice?.lastElementChild;
   if (trailing?.querySelector("svg")) {
@@ -112,22 +143,40 @@ export function startRandomPlaylistSort(host: Host) {
   let lastPlayback: { context?: string; uid?: string; playing: boolean } | undefined;
 
   const enabled = () => getSetting("randomPlaylistSort");
-  const random = (uri: string, query?: Query) =>
-    playlistUri.test(uri) && enabled() && Number.isSafeInteger(query?.sort?.lyssnaRandomSeed);
+  let recordingEnabled = readSettings().playlist_recording_progress;
+  const custom = (uri: string, query?: Query) => playlistUri.test(uri) &&
+    ((recordingEnabled && !!query?.sort?.lyssnaRecorded) || (enabled() && Number.isSafeInteger(query?.sort?.lyssnaRandomSeed)));
+  // Freeze percentages across pages and playback until the sort is selected again.
+  type Entry = Awaited<ReturnType<typeof listRecordedTracks>>[number];
+  let scores: Promise<Map<string, Entry>> | undefined;
+  function recordingScores() {
+    return scores ??= listRecordedTracks().then(records => new Map(records.map(item => [item.key, item] as const)))
+      .catch(error => { scores = undefined; throw error; });
+  }
+  function progressOf(records: Map<string, Entry>, track: PlaylistEntry) {
+    if (!track?.uri) return 0;
+    const item = records.get(track.uri);
+    if (!item) return 0;
+    const duration = typeof track.duration === "number" ? track.duration : track.duration?.milliseconds ?? track.duration_ms;
+    return item.coverage.sealed ? 100 : recordingPercent(item.coverage, duration || item.duration || 0, false) ?? 0;
+  }
   const nativeQuery = (query?: Query) => ({ ...query, sort: undefined });
 
   async function sortedPage<K extends "items" | "data", P extends Rows & Record<K, PlaylistEntry[]>>(
     uri: string, query: Query | undefined, key: K, reader: (uri: string, query?: Query) => Promise<P>,
   ): Promise<P> {
-    if (!random(uri, query)) return reader(uri, query);
-    const seed = launchSeed ^ query!.sort!.lyssnaRandomSeed!;
+    if (!custom(uri, query)) return reader(uri, query);
+    const direction = query!.sort!.lyssnaRecorded;
+    const seed = launchSeed ^ (query!.sort!.lyssnaRandomSeed ?? 0);
     const options = { ...nativeQuery(query), offset: 0, limit: -1 };
-    const cacheKey = JSON.stringify([key, uri, seed, options]);
+    const cacheKey = JSON.stringify([key, uri, direction, seed, options]);
     let entry = snapshots.get(cacheKey);
     if (!entry || entry.expires <= Date.now()) {
-      const pending = reader(uri, options).then(result => {
+      const pending = Promise.all([reader(uri, options), direction ? recordingScores() : undefined]).then(([result, progress]) => {
         if (result[key].length !== result.totalLength) throw new Error("Spotify returned an incomplete playlist.");
-        const sorted = result[key].map((item, index) => ({ item, index, order: orderKey(seed, item, index) }))
+        const sorted = result[key].map((item, index) => ({ item, index, order: progress
+          ? (direction === "desc" ? -1 : 1) * progressOf(progress, item)
+          : orderKey(seed, item, index) }))
           .sort((a, b) => a.order - b.order || a.index - b.index).map(({ item }) => item);
         const cached = snapshots.get(cacheKey);
         if (cached?.pending === pending) cached.expires = Date.now() + 5000;
@@ -150,7 +199,7 @@ export function startRandomPlaylistSort(host: Host) {
 
   playlists.getContents = (uri, query) => sortedPage(uri, query, "items", readContents);
   playlists.getPlaylist = async (uri, metadata, query) => {
-    if (!random(uri, query)) return readPlaylist(uri, metadata, query);
+    if (!custom(uri, query)) return readPlaylist(uri, metadata, query);
     const [playlist, contents] = await Promise.all([
       readPlaylist(uri, metadata, { ...nativeQuery(query), offset: 0, limit: 0 }),
       sortedPage(uri, query, "items", readContents),
@@ -162,7 +211,7 @@ export function startRandomPlaylistSort(host: Host) {
     const readListContents = lists.getListContents.bind(lists);
     lists.getListContents = (uri, query) => sortedPage(uri, query, "data", readListContents);
     lists.getList = async (uri, metadata, query) => {
-      if (!random(uri, query)) return readList(uri, metadata, query);
+      if (!custom(uri, query)) return readList(uri, metadata, query);
       const [list, items] = await Promise.all([
         readList(uri, metadata, { ...nativeQuery(query), offset: 0, limit: 0 }),
         sortedPage(uri, query, "data", readListContents),
@@ -173,7 +222,7 @@ export function startRandomPlaylistSort(host: Host) {
 
   player.play = async (source, origin, options) => {
     const query = source.playlistQueryOptions;
-    if (!playbackIsLocal() || !random(source.uri, query)) return play(source, origin, options);
+    if (!playbackIsLocal() || !custom(source.uri, query)) return play(source, origin, options);
     try {
       const { items } = await sortedPage(source.uri, { ...query, offset: 0, limit: -1 }, "items", readContents);
       const target = options?.skipTo;
@@ -192,19 +241,20 @@ export function startRandomPlaylistSort(host: Host) {
       const { uri, uid } = queue[index];
       const playlist = playlistUri.exec(source.uri)![1];
       await requireLocalPlayback();
-      return await play({ uri: `spotify:trackset:Lyssna Random ${playlist} ${crypto.randomUUID()}`, pages: [{ items: queue }] },
+      return await play({ uri: `spotify:trackset:Lyssna ${query?.sort?.lyssnaRecorded ? "Recorded" : "Random"} ${playlist} ${crypto.randomUUID()}`, pages: [{ items: queue }] },
         { ...origin, viewURI: source.uri },
         { repeat: { off: 0, context: 1, track: 2 }[host.repeat()], ...options, shuffle: false, skipTo: { uri, uid, index } });
     } catch (error) {
-      host.notifyError("Spotify couldn’t play the playlist in Random order.");
+      host.notifyError("Spotify couldn't play the playlist in this order.");
       throw error;
     }
   };
 
   function clearLabel() {
     if (!trigger?.hasAttribute(randomActive)) return;
+    const label = trigger.getAttribute(randomActive);
     trigger.removeAttribute(randomActive);
-    if (trigger.getAttribute("aria-label") === "Random") {
+    if (trigger.getAttribute("aria-label") === label) {
       if (triggerLabel === null) trigger.removeAttribute("aria-label");
       else trigger.setAttribute("aria-label", triggerLabel);
     }
@@ -250,6 +300,20 @@ export function startRandomPlaylistSort(host: Host) {
     activeButton.setAttribute("aria-label", playing ? "Pause" : "Play");
   }
 
+  function chooseSort(current: HTMLButtonElement, uri: string, recording: boolean, fromMenu: boolean) {
+    const controller = sortControl(current, uri);
+    if (!(recording ? recordingEnabled : enabled()) || !current.isConnected || !controller) return;
+    const present = controller.sortState;
+    if (fromMenu) current.click();
+    scores = undefined;
+    snapshots.clear();
+    const base = { field: present?.field ?? "TITLE", order: present?.order ?? "ASC" };
+    controller.setSortState(recording
+      ? { ...base, lyssnaRecorded: present?.lyssnaRecorded === "desc" ? "asc" : "desc" }
+      : { ...base, lyssnaRandomSeed: randomNumber() });
+    schedule();
+  }
+
   function sync() {
     const playlist = playlistPath.exec(host.viewLocation() ?? "");
     const view = playlist ? host.mainView() : undefined;
@@ -262,23 +326,35 @@ export function startRandomPlaylistSort(host: Host) {
     const uri = "spotify:playlist:" + playlist[1];
     const sort = sortControl(current, uri);
     const state = sort?.sortState;
-    const selected = Number.isSafeInteger(state?.lyssnaRandomSeed);
-    const available = enabled();
+    const selected = state?.lyssnaRecorded ? "Recorded" : Number.isSafeInteger(state?.lyssnaRandomSeed) ? "Random" : undefined;
+    const available = selected === "Recorded" ? recordingEnabled : enabled();
     if (sort && freshPlaylist === playlist[1]) {
       freshPlaylist = undefined;
-      if (selected && state && available) sort.setSortState({ ...state, lyssnaRandomSeed: randomNumber() });
+      if (selected === "Random" && state && available) sort.setSortState({ ...state, lyssnaRandomSeed: randomNumber() });
     }
     if (selected && available) {
-      if (current.getAttribute("aria-label") !== "Random") triggerLabel = current.getAttribute("aria-label");
-      current.setAttribute(randomActive, "");
-      current.setAttribute("aria-label", "Random");
+      const label = current.getAttribute("aria-label");
+      if (!current.hasAttribute(randomActive) || label !== current.getAttribute(randomActive)) triggerLabel = label;
+      current.setAttribute(randomActive, selected);
+      current.setAttribute("aria-label", selected);
     } else {
       clearLabel();
       if (selected && state && !available) sort?.setSortState({ field: state.field, order: state.order });
     }
+    const column = recordingEnabled && view?.querySelector<HTMLElement>(".lyssna-recorded-header");
+    if (column) {
+      const button = column.querySelector("button");
+      if (button) {
+        syncRecordedArrow(column, button, state?.lyssnaRecorded);
+        button.disabled = !sort;
+        button.onclick = event => {
+          event.stopPropagation();
+          chooseSort(current, uri, true, false);
+        };
+      }
+    }
     const menu = document.getElementById(current.getAttribute("aria-controls") ?? "");
     if (!menu || menu.getAttribute("role") !== "menu") return;
-    const existing = menu.querySelector<HTMLButtonElement>("[" + randomRow + "]");
     const rows = [...menu.children];
     const sectionEnd = menu.querySelectorAll(':scope > [data-encore-id="menuSectionHeader"]')[1];
     const sectionIndex = sectionEnd ? rows.indexOf(sectionEnd) : rows.length;
@@ -293,37 +369,36 @@ export function startRandomPlaylistSort(host: Host) {
         row.setAttribute("aria-checked", "true");
       }
     }
-    if (!available || !sort) {
-      existing?.remove();
-      return;
-    }
     const sample = sortOptions.find(row => row.getAttribute("aria-checked") === "false" && !row.hasAttribute(inactiveSort));
-    if (!sample) return;
     const viewChoice = rows.slice(sectionIndex + 1).find(row => row.matches('[role="menuitemradio"][aria-checked="true"]'));
-    if (existing) {
-      if (existing.getAttribute("aria-checked") !== String(selected)) styleRandomOption(existing, sample, selected, viewChoice);
-      return;
-    }
-    const option = document.createElement("button");
-    option.type = "button";
-    option.tabIndex = -1;
-    option.setAttribute(randomRow, "");
-    option.setAttribute("role", "menuitemradio");
-    option.setAttribute("data-encore-id", "menuRow");
-    option.setAttribute("data-row-size", sample.getAttribute("data-row-size") ?? "small");
-    styleRandomOption(option, sample, selected, viewChoice);
-    option.addEventListener("click", () => {
-      const controller = sortControl(current, uri);
-      if (!enabled() || !current.isConnected || !controller) return;
-      const present = controller.sortState;
-      current.click();
-      controller.setSortState({ field: present?.field ?? "TITLE", order: present?.order ?? "ASC", lyssnaRandomSeed: randomNumber() });
-      schedule();
-    });
-    useVisibleEncoreMenuOrder(menu, () => !!menu.querySelector("[" + randomRow + "]"));
-    menu.insertBefore(option, sectionEnd ?? null);
-    if (selected && menu.contains(document.activeElement) && document.activeElement?.hasAttribute(inactiveSort)) {
-      option.focus({ preventScroll: true });
+    for (const name of ["Random", "Recorded"]) {
+      const recording = name === "Recorded";
+      const existing = menu.querySelector<HTMLButtonElement>(`[${randomRow}="${name}"]`);
+      if (!sort || !(recording ? recordingEnabled : enabled())) {
+        existing?.remove();
+        continue;
+      }
+      if (!sample) continue;
+      const checked = selected === name;
+      const label = recording && checked ? name + (state?.lyssnaRecorded === "asc" ? " ↑" : " ↓") : name;
+      if (existing) {
+        if (existing.getAttribute("aria-checked") !== String(checked) || existing.dataset.sortLabel !== label)
+          styleSortOption(existing, label, sample, checked, viewChoice);
+        continue;
+      }
+      const option = document.createElement("button");
+      option.type = "button";
+      option.tabIndex = -1;
+      option.setAttribute(randomRow, name);
+      option.setAttribute("role", "menuitemradio");
+      option.setAttribute("data-encore-id", "menuRow");
+      option.setAttribute("data-row-size", sample.getAttribute("data-row-size") ?? "small");
+      styleSortOption(option, label, sample, checked, viewChoice);
+      option.addEventListener("click", () => chooseSort(current, uri, recording, true));
+      useVisibleEncoreMenuOrder(menu, () => !!menu.querySelector("[" + randomRow + "]"));
+      menu.insertBefore(option, sectionEnd ?? null);
+      if (checked && menu.contains(document.activeElement) && document.activeElement?.hasAttribute(inactiveSort))
+        option.focus({ preventScroll: true });
     }
   }
 
@@ -331,7 +406,14 @@ export function startRandomPlaylistSort(host: Host) {
     if (frame) return;
     frame = requestAnimationFrame(() => { frame = 0; sync(); });
   }
-  const selector = triggerSelector + ', [role="menu"][id^="sortboxlist-"]';
+  // Switching to the native field behind Recorded may leave its field,
+  // direction and toolbar text unchanged. Reconcile even on that click.
+  document.addEventListener("click", event => {
+    if (!trigger?.hasAttribute(randomActive) || !(event.target instanceof Element)) return;
+    const native = event.target.closest('.main-trackList-trackListHeaderRow [role="columnheader"]:not(.lyssna-recorded-header) .main-trackList-sortable');
+    if (native && host.mainView()?.contains(native)) schedule();
+  }, true);
+  const selector = triggerSelector + ', .main-trackList-trackListHeaderRow, [role="menu"][id^="sortboxlist-"]';
   const observer = new MutationObserver(records => {
     if (!playlistPath.test(host.viewLocation() ?? "") && !trigger) return;
     const loadingPlaylist = freshPlaylist ? host.mainView() : null;
@@ -343,7 +425,7 @@ export function startRandomPlaylistSort(host: Host) {
       record.target instanceof Element && record.target.closest(watched) ||
       [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element && (node.matches(watched) || node.querySelector(watched))))) schedule();
   });
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-expanded", "aria-rowindex", "href"] });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-expanded", "aria-sort", "aria-rowindex", "href"] });
   host.watchControls(() => {
     const context = host.playbackContextUri();
     if (!activeRow && !randomPlaybackContext.test(context ?? "")) {
@@ -365,7 +447,16 @@ export function startRandomPlaylistSort(host: Host) {
     if ((action === "PUSH" || action === "REPLACE") && (playlist !== previous || location === lastLocation)) {
       freshPlaylist = playlist;
     }
+    if (playlist !== previous) { scores = undefined; snapshots.clear(); }
     lastLocation = location;
+    schedule();
+  });
+  window.addEventListener(settingsEvent, () => {
+    const next = readSettings().playlist_recording_progress;
+    if (recordingEnabled === next) return;
+    recordingEnabled = next;
+    scores = undefined;
+    snapshots.clear();
     schedule();
   });
   subscribeSettings(schedule);

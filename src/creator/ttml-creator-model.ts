@@ -3,9 +3,11 @@ import { LYSSNA_NS, voiceKey, voicePalette, type VoiceColors } from "./voice-pal
 export { LYSSNA_NS } from "./voice-palette";
 import { ttmlLinesInSourceOrder } from "../local-lyrics";
 import { correctedSplit, repeatedPieces, symbolPieces, type LearnedSplits } from "./ttml-syllables";
+import { syllableGuide } from "./syllable-guide";
 import {
   artistNames,
   bareSongPart,
+  lowercaseSections,
   normalizeSongPart,
   sectionLabel,
   singerList,
@@ -1437,6 +1439,7 @@ const openBefore = (units: CreatorUnit[], index: number) =>
   index > 0 && !units[index].joined && !units[index].explicitSpace && runsOn(units[index - 1].text);
 
 export function toText(lines: CreatorLine[]): string {
+  const lower = lowercaseSections(lines);
   return lines
     .map((line) => {
       const body = line.units
@@ -1447,7 +1450,9 @@ export function toText(lines: CreatorLine[]): string {
       const wrapped = line.background ? `(${body})` : body;
       const text = line.opposite ? `${OPPOSITE_PREFIX} ${wrapped}` : wrapped;
       const section = sectionFrom(line);
-      return section ? `[${sectionLabel(section)}]\n${text}` : text;
+      if (!section) return text;
+      const heading = lower ? { ...section, part: section.part.toLowerCase() } : section;
+      return `[${sectionLabel(heading)}]\n${text}`;
     })
     .join("\n");
 }
@@ -2434,7 +2439,7 @@ export function fixSplits(lines: CreatorLine[], learned: LearnedSplits) {
 
       const index = end - 1;
       const suffix = line.units[index];
-      if (!/^in(?:gs?|['’])\p{P}*$/iu.test(suffix.text)) continue;
+      if (!syllableGuide().ing_suffix.test(suffix.text)) continue;
 
       const previous = line.units[index - 1];
       // Y at the end of an English stem usually carries the vowel sound.
@@ -3592,11 +3597,12 @@ export function toTtml(
   });
   // Apple's attribute is itunes:songPart. Spicy Lyrics drops every line of
   // a section marked Instrumental, so sung lines never carry that mark.
+  const lower = lowercaseSections(lines);
   const body = sections.length
     ? sections
         .map(
           ({ section, begin, end, ps }) =>
-            `<div begin="${formatTime(begin)}" end="${formatTime(end)}"${section && section.part !== "Instrumental" ? ` itunes:songPart="${escape(section.part)}"` : ""}${section?.singer ? ` lyssna:singer="${escape(section.singer)}"` : ""}>${ps.join("")}</div>`,
+            `<div begin="${formatTime(begin)}" end="${formatTime(end)}"${section && section.part.toLowerCase() !== "instrumental" ? ` itunes:songPart="${escape(lower ? section.part.toLowerCase() : section.part)}"` : ""}${section?.singer ? ` lyssna:singer="${escape(section.singer)}"` : ""}>${ps.join("")}</div>`,
         )
         .join("")
     : `<div begin="${formatTime(0)}" end="${formatTime(0)}"></div>`;

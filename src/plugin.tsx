@@ -44,6 +44,8 @@ import { TrackMetadata } from "./track-metadata";
 import { clock, usePlayback, usePlaybackControls, usePosition } from "./playback";
 import { LyricsPopout, pictureInPicture } from "./popout";
 import { startEnhancements } from "./enhancements";
+import { recoverExports } from "./creator/stored-export";
+import { startPlaylistRecordings } from "./creator/playlist-recordings";
 import { startLocalPlaylistPlayback } from "./enhancements/features/localPlaylistPlayback";
 import { closeSpotifyRightSidebar } from "./enhancements/features/disablePeek";
 import { closeDevicePicker } from "./enhancements/features/devicePicker";
@@ -147,7 +149,8 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
     let generation = 0;
     let timer = 0;
     let provisionalTimer = 0;
-    let appleRetries = 0;
+    let retries = 0;
+    let lastLyrics: Lyrics | undefined;
     let preference = songLyricSource(currentTrack);
     let foreground = true;
     async function read() {
@@ -155,7 +158,7 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
       view.clearTimeout(provisionalTimer);
       const current = ++generation;
       const preferred = preference;
-      let appleUnavailable = false;
+      let unavailable = false;
       let candidate: Lyrics | undefined;
       const lookupDuration = captions ? await wrappedTrackDuration(currentTrack.id, duration) : duration;
       if (generation !== current) return;
@@ -167,7 +170,8 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
       const { lyrics, syncVersions } = prepared ?? await readLyricsSelection(currentTrack, lookupDuration, enabled, host, {
         preferred, appleSyncPreference, forCaptions: captions, displayUncurated, allowLrcRedAi,
         isCurrent: () => generation === current,
-        onAppleUnavailable: () => { appleUnavailable = true; },
+        previousLyrics: lastLyrics,
+        onUnavailable: () => { unavailable = true; },
         onGimmicks: seasonal ? (gimmicks) => {
           if (generation === current) setSeason({ trackId: currentTrack.id, gimmicks });
         } : undefined,
@@ -186,20 +190,29 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
           if (captions) showProvisional();
           else if (first) provisionalTimer = view.setTimeout(showProvisional, provisionalLyricsDelayMs);
         },
-      }).catch(() => ({ lyrics: undefined, syncVersions: undefined }));
+      }).catch(() => {
+        unavailable = true;
+        return { lyrics: lastLyrics, syncVersions: undefined };
+      });
       if (generation !== current) return;
       foreground = false;
+      lastLyrics = lyrics;
+      if (diagnosticLoggingEnabled()) logDiagnostic("lyrics", "source-selected", {
+        provider: !lyrics ? "none" : ["Apple Music", "Lyssna", "Unison", "lrc.red", "Spotify", "LRCLIB", "Imported TTML"]
+          .includes(lyrics.source) ? lyrics.source : "other",
+        unavailable, retries,
+      });
       view.clearTimeout(provisionalTimer);
       setResult((previous) => previous?.track === currentTrack && previous.sourceKey === sourceKey &&
         previous.lyrics === lyrics && previous.syncVersions?.apple === syncVersions?.apple &&
         previous.syncVersions?.lyssna === syncVersions?.lyssna && !previous.waiting
         ? previous : { track: currentTrack, sourceKey, lyrics, syncVersions, waiting: false });
       if (!captions && !view.document.hidden && navigator.onLine) {
-        if (appleUnavailable && appleRetries < 2) {
-          appleRetries++;
-          timer = view.setTimeout(read, 45_000);
+        if (unavailable && retries < 2) {
+          retries++;
+          timer = view.setTimeout(read, retries === 1 ? 15_000 : 45_000);
         } else if (enabled.includes("lyssna") || enabled.includes("apple") || preferred === "lyssna" || preferred === "apple") {
-          if (!appleUnavailable) appleRetries = 0;
+          if (!unavailable) retries = 0;
           timer = view.setTimeout(read, 60_000);
         }
       }
@@ -209,7 +222,8 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
       const nextPreference = songLyricSource(currentTrack);
       const sourceChanged = preference !== nextPreference;
       preference = nextPreference;
-      if (sourceChanged) appleRetries = 0;
+      lastLyrics = undefined;
+      retries = 0;
       setResult((previous) => {
         const sameTrack = previous?.track === currentTrack && previous.sourceKey === sourceKey ? previous : undefined;
         const syncVersions = sameTrack?.syncVersions;
@@ -237,7 +251,8 @@ function useTrackLyrics(track: Track | null, duration: number, view: Window, set
       account = next;
       if (!enabled.includes("apple") && preference !== "apple" &&
         !enabled.includes("lyssna") && preference !== "lyssna") return;
-      appleRetries = 0;
+      lastLyrics = undefined;
+      retries = 0;
       void read();
     });
     window.addEventListener(lyricsChanged, restart);
@@ -1754,8 +1769,14 @@ function startPlugin(host: Host, options: BuildOptions) {
   }
   type DetachedMode = "popout" | "cinema";
   let detached: { mode: DetachedMode; view: Window; dismiss(): void; renderPreview(): void } | undefined;
+  let stopPlaylistRecordings: (() => void) | undefined;
   function applyRuntimeSettings() {
     const settings = readSettings();
+    if (settings.playlist_recording_progress) stopPlaylistRecordings ??= startPlaylistRecordings(host);
+    else {
+      stopPlaylistRecordings?.();
+      stopPlaylistRecordings = undefined;
+    }
     const diagnosticsByDefault = !options.hiddenVersion && (options.channel === "beta" || options.channel === "canary");
     setDiagnosticLogging(typeof settings.diagnostic_logging === "boolean" ? settings.diagnostic_logging : diagnosticsByDefault);
     document.documentElement.toggleAttribute(popupGlassAttribute, !!settings.liquid_glass);
@@ -1781,6 +1802,7 @@ function startPlugin(host: Host, options: BuildOptions) {
   void clearLegacySpectrogramsOnUpgrade().catch(() => logDiagnostic("creator", "legacy-spectrogram-cleanup-failed"));
   window.addEventListener(settingsEvent, applyRuntimeSettings);
   function disposeRuntimeSettings() {
+    stopPlaylistRecordings?.();
     window.removeEventListener(settingsEvent, applyRuntimeSettings);
     document.documentElement.removeAttribute(popupGlassAttribute);
     recorder?.root.unmount();
@@ -2330,6 +2352,7 @@ function startPlugin(host: Host, options: BuildOptions) {
   catch { /* Storage may be unavailable. */ }
   const stopReleaseNotices = startReleaseNotices(host, options, notifications);
   const stopEnhancementStartup = startEnhancements(host);
+  void recoverExports(host).catch(() => host.notifyError("Could not check interrupted exports."));
   const stopLocalPlaylistPlayback = startLocalPlaylistPlayback(host);
   const stopPerformanceAdviser = startPerformanceAdviser(host);
   const stopVolumeDrag = startVolumeDragController(host);

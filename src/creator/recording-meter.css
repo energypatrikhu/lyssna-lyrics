@@ -3,6 +3,26 @@
 .ttml-recording {
   flex: none;
 }
+.lyssna-playlist-recordings,
+.lyssna-playlist-export {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.lyssna-playlist-export {
+  padding: 8px 12px;
+  border: 1px solid #ffffff20;
+  border-radius: var(--lyssna-button-radius, 7px);
+  background: #ffffff12;
+  color: inherit;
+  cursor: pointer;
+}
+.lyssna-playlist-export:is(:hover, [aria-expanded="true"]) { background: #ffffff24; }
+.lyssna-playlist-export:disabled { opacity: .55; cursor: default; }
+.lyssna-playlist-recordings .ttml-recording-popover { white-space: normal; }
 .ttml-recording-trigger {
   display: flex;
   align-items: center;
@@ -21,12 +41,57 @@
   color: #fff;
   background: #ffffff14;
 }
+/* Append an implicit track after Spotify's named [last] duration column.
+   Keep Spotify's own responsive grid template and native controls intact. */
+.main-trackList-trackListRowGrid:has(> :is(.lyssna-recorded-header, .lyssna-recorded-ring)) {
+  grid-auto-columns: 92px;
+  /* Spotify overlays its 32px column chooser at the header's inline end.
+     Leave the same gutter on rows to keep percentages centered. */
+  padding-inline-end: 40px;
+  --first-min-width: 110px;
+  --var1-min-width: 80px;
+  --var2-min-width: 80px;
+}
+.lyssna-recorded-header,
+.lyssna-recorded-ring.ttml-recording-trigger {
+  grid-column: -1;
+  grid-row: 1;
+  display: flex;
+  align-self: center;
+  justify-content: center;
+  --muted: var(--text-subdued, #b3b3b3);
+}
+.lyssna-recorded-ring.ttml-recording-trigger {
+  pointer-events: none;
+}
+.lyssna-recorded-header button {
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.lyssna-recorded-header button svg {
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 8px;
+  fill: var(--text-bright-accent, #1ed760);
+}
+.lyssna-recorded-header[aria-sort="ascending"] svg[data-source-order="descending"],
+.lyssna-recorded-header[aria-sort="descending"] svg[data-source-order="ascending"] {
+  scale: 1 -1;
+}
+.main-trackList-trackListHeaderRow:has(> .lyssna-recorded-header:not([aria-sort="none"]))
+  > [aria-sort]:not(.lyssna-recorded-header, [aria-sort="none"]) .main-trackList-sortable > svg[style*="--text-bright-accent"] {
+  display: none;
+}
 .ttml-recording-ring {
   width: 15px;
   height: 15px;
   border-radius: 50%;
   background: conic-gradient(var(--spice-button, #1ed760) var(--recorded), #ffffff30 0);
   mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+}
+.ttml-recording-ring[data-complete] {
+  background: var(--spice-button, #1ed760);
 }
 .ttml-recording-popover:popover-open {
   position: fixed;

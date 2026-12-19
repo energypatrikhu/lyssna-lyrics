@@ -34,11 +34,12 @@ type Tile = {
 };
 type TileTiming = Pick<Tile, "index" | "ranges">;
 type CompactionCandidate = { tile: Tile; bitrate: number };
-type TrackRecording = { uri: string; frames: number; sampleRate?: number; bytes?: number; savedAt?: number;
+export type RecordedSongInfo = { uri: string; title: string; artists: string; album?: string; cover?: string; duration?: number };
+type TrackRecording = { track?: RecordedSongInfo; uri: string; frames: number; sampleRate?: number; bytes?: number; savedAt?: number; duration?: number;
   sealed?: boolean; sealVersion?: number; version?: 2 };
 export type RecordingVersion = 1 | 2;
 export type RecordingCoverage = { uri: string; frames: number; sampleRate: number; sealed?: boolean };
-export type RecordingUpdate = RecordingCoverage & { seconds: number[] };
+export type RecordingUpdate = RecordingCoverage & { seconds: number[]; duration?: number };
 
 // Serialize writes for the same song across Spotify windows.
 function withRecordingWrite<T>(uri: string, write: () => Promise<T>): Promise<T> {
@@ -421,6 +422,8 @@ async function savePackets(uri: string, packets: ReplayPacket[]) {
       const seconds: number[] = [];
       const next: TrackRecording = {
         uri, sampleRate, frames: previous?.frames ?? 0, bytes: previous ? previous.bytes : 0, savedAt: Date.now(),
+        track: previous?.track ?? compact?.track,
+        duration: duration || previous?.duration || compact?.duration,
         // Filling gaps in a v1 recording keeps the track in its original generation.
         version: previous?.version ?? compact?.version ?? (previous?.frames || compactFrames ? undefined : 2),
       };
@@ -453,7 +456,7 @@ async function savePackets(uri: string, packets: ReplayPacket[]) {
       if (seconds.length) {
         tracks.put(next);
         const sealed = await sealRecording(tracks, tiles, next, compact, uri, duration);
-        summary = { uri, sampleRate, frames: next.frames + compactFrames, sealed, seconds };
+        summary = { uri, sampleRate, frames: next.frames + compactFrames, sealed, seconds, duration };
       }
     }
   } catch (error) {
@@ -504,7 +507,7 @@ async function compactTile(db: IDBDatabase, tile: Tile, { bytes, ...opus }: Opus
         tracks.put({
           uri, sampleRate: opusSampleRate, frames: (compact?.frames ?? 0) + opusSampleRate,
           bytes: compact && compact.bytes === undefined ? undefined : (compact?.bytes ?? 0) + tileBytes(packed),
-          savedAt: previous.savedAt,
+          savedAt: previous.savedAt, duration: previous.duration, track: previous.track ?? compact?.track,
           version: previous.version ?? compact?.version,
         });
         tiles.delete(key);
@@ -608,6 +611,7 @@ function deleteRecordingEntries(transaction: IDBTransaction, uri: string) {
 }
 
 export const savedAudioCleared = "lyssna-lyrics:saved-audio-cleared";
+export const savedAudioUpdated = "lyssna-lyrics:saved-audio-updated";
 
 async function trackRecords() {
   const db = await openRecording();
@@ -618,8 +622,26 @@ function v2RecordingUris(records: TrackRecording[]) {
   return new Set(records.filter((record) => record.version === 2).map((record) => recordingUri(record.uri)));
 }
 
+// Add searchable labels without touching audio tiles or the recording date.
+export async function cacheRecordedSongs(songs: RecordedSongInfo[]) {
+  const db = await openRecording();
+  const tx = db.transaction("tracks", "readwrite");
+  const store = tx.objectStore("tracks");
+  for (const track of songs) {
+    for (const key of [track.uri, opusUri(track.uri)]) {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        const record: TrackRecording | undefined = read.result;
+        if (record && !record.track) store.put({ ...record, track });
+      };
+    }
+  }
+  await complete(tx);
+}
+
 export async function listRecordedTracks() {
-  const tracks = new Map<string, { key: string; bytes?: number; savedAt: number; version: RecordingVersion }>();
+  const tracks = new Map<string, { key: string; bytes?: number; savedAt: number; version: RecordingVersion;
+    track?: RecordedSongInfo; duration?: number; coverage: RecordingCoverage }>();
   const records = await trackRecords();
   const v2 = v2RecordingUris(records);
   for (const record of records) {
@@ -631,6 +653,10 @@ export async function listRecordedTracks() {
       bytes: record.bytes === undefined || (previous && previous.bytes === undefined)
         ? undefined : record.bytes + (previous?.bytes ?? 0),
       savedAt: Math.max(record.savedAt ?? 0, previous?.savedAt ?? 0),
+      track: record.track ?? previous?.track,
+      duration: record.duration || previous?.duration || record.track?.duration,
+      coverage: { uri: key, frames: record.frames + (previous?.coverage.frames ?? 0),
+        sampleRate: record.sampleRate ?? legacySampleRate, sealed: hasVerifiedSeal(record) || !!previous?.coverage.sealed },
       version: v2.has(key) ? 2 : 1,
     });
   }
@@ -726,6 +752,7 @@ export function createCapturedReplay(onSaved: (summary: RecordingUpdate) => void
             if (!saved || removing.has(uri)) continue;
             const { summary, candidates } = saved;
             if (summary) onSaved(summary);
+            if (summary?.seconds.length) window.dispatchEvent(new CustomEvent(savedAudioUpdated, { detail: summary }));
             if (!compacting && candidates.length) {
               // PCM is already durable. Keep it if the optional encoder is busy.
               compacting = true;

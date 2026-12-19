@@ -1,5 +1,228 @@
 # Lyssna Lyrics patch notes
 
+## v1.7.0-616b973
+
+### ⚙️ Settings
+
+- Search **Saved audio** by song, artist or album in **Manage Stored Data**. Open **Playlist** beside the search bar to narrow results to a Spotify playlist.
+
+## v1.7.0-93c8a6c
+
+### ⚙️ Settings
+
+- **Manage Stored Data** now supports **Select all**, Shift-click for ranges, and Ctrl-click or Cmd-click to toggle individual rows.
+
+## v1.7.0-444e2ff
+
+### 🛠️ Fixes
+
+- **Submissions** playlists now require at least a 30% share unless **Include minor contributions** is enabled. Refresh to apply the cutoff to existing tracks.
+
+## v1.7.0-1bf93d3
+
+### ✨ Highlights
+
+- **Sentence case** now recognizes thousands of names, brands, places and acronyms. Dictionary corrections arrive automatically and work offline after syncing.
+
+### 🛠️ Improvements
+
+- Individual downloads can run alongside bulk jobs. Interrupted jobs resume when Spotify reopens on the same account.
+
+## v1.7.0-3083fd5
+
+### ✨ Highlights
+
+- Added a right-click shortcut for eligible songs.
+
+## v1.7.0-bae1162
+
+### 🛠️ Fixes
+
+- Playlist sort arrows now follow the selected column immediately.
+- Progress rings now close fully at 100%.
+- Tidied up playlist controls and added track details to the progress popup.
+
+## v1.7.0-d5f9771
+
+### ⚙️ Playlists
+
+- Fixed duplicate sort arrows in the playlist progress column.
+
+## v1.7.0-84a513d
+
+### 🛠️ Fixes
+
+- Restored the duration clock and separated the playlist sort arrow from Spotify's column chooser.
+
+## v1.7.0-8b292d8
+
+### 🎤 Lyrics
+
+- **Word filters** is now **Lyric styling** under **Lyrics > Language**. Choose **Sentence case** to capitalize lines, quotes and familiar names during playback without changing saved lyrics.
+
+## v1.7.0-e40da85
+
+### 🎤 Lyrics
+
+- Songs with all-lowercase lyrics now use lowercase section labels in playback, TTML Creator and updated TTML files.
+
+## v1.7.0-6ed5ea0
+
+### ✍️ TTML Creator
+
+- Automatic formatting no longer interrupts Genius section imports.
+- **Fix capitalisation** now handles lead and backing vocals together.
+
+## v1.7.0-d482f38
+
+### ⚙️ Playlists
+
+- Optional playlist progress now has its own column. Click the header to sort or reverse the order.
+
+## v1.7.0-78fecaa
+
+### 🎤 Lyrics
+
+- Songs with one singer across all section headers now stay white by default. Custom singer colors still apply.
+
+## v1.7.0-388f44a
+
+### ⚙️ Playlists
+
+- **Reviewed** and **Combined** playlists can now refresh automatically after you approve a sync.
+- Improved playlist progress indicators, sorting and responsiveness when working with saved data.
+
+## v1.7.0-b1c5904
+
+### ⚙️ Settings
+
+- **Manage Stored Data** now supports sorting, continuous scrolling and multi-select. Deleting saved items asks for confirmation.
+
+## v1.7.0-3f2c1ab
+
+### 🎤 Lyrics
+
+- Fixed cases where a cached miss could make **lrc.red** or another fallback win over an available **Apple Music** sync.
+- Keep the current Lyssna or Apple Music sync during temporary lookup failures and retry sooner without a manual refresh.
+- Diagnostic exports now show source order, timing quality and which source won, without recording lyric text or song IDs in these events.
+
+## v1.7.0
+
+### Lyssna Lyrics 1.7.0 is out 🎉
+
+Look for the update notice in Spotify, or [install Lyssna Lyrics](https://github.com/LyssnaHQ/lyssna-lyrics#install).
+
+### ✨ Highlights
+
+- Follow lyrics syllable by syllable. Choose **Syllables** under **Lyrics > Timing and scrolling > Experimental word sync** to estimate timing for plain or line-synced lyrics.
+- **Check formatting (Beta)** in TTML Creator catches issues while you edit. Jump to a flagged line, apply a suggested fix or dispute an eligible error.
+- Find your next song to sync in **What's New > Wanted**. Listen, open an artist's Spotify profile or bookmark a request to claim it for 24 hours.
+- Turn your Lyssna work into Spotify playlists under **Settings > Account > Playlist**. Each playlist gets its own color, symbol and cover with your profile picture.
+
+### 🎤 Lyrics
+
+- Turn on **Auto split syllables on existing word syncs** to add or correct syllable breaks in Apple Music, lrc.red and LRCLIB lyrics. Lyssna and Unison syncs keep their original splits.
+- Lyrics and section headings stay sharp while you scroll. Blur returns when playback takes over.
+- Finished words settle smoothly. Romanization and translations now follow the main line's lift, glow and letter waves.
+- Singer colors are easier to see, and hovering over an active line no longer causes a bright flash. **Rainbow** gives tall and slanted letters more room.
+
+### ✍️ TTML Creator
+
+- **Auto-split new drafts** starts on by default. Fast words get fewer splits or stay whole. Turn it off under **Settings > Timing**. Existing drafts stay unchanged.
+- **Fix splits** and playback share Lyssna's English syllable guide. Corrections arrive automatically. Your custom splits stay on this device and take priority.
+- Choose a color for each singer, drag names to reorder them and move lines between sections without losing voice assignments. Custom colors travel with exported TTML.
+- **Use suggested Duet** keeps the first Spotify artist on the main side and switches sides when the lead changes. Background vocals stay with their lead.
+- **Genius** can find sections before you add timings, match shortened singer names to Spotify credits and fill missing English translations.
+- Undo and redo return to the word you timed. Clicking a word or seeking on the timeline clears the previous selection.
+
+### ✅ Formatting and submissions
+
+- Once you start timing a draft, TTML Creator sends the timed lyrics to Lyssna for a live check after you pause editing. It can automatically fix capitalization, regional spelling, dashes and quotes. **Undo** restores the previous text.
+- **Submit** and **Resend** skip the review window when all checks pass. You can also update a pending submission before a reviewer requests changes.
+
+### 🎧 Playlists and Spotify Tweaks
+
+- Choose **Submissions** for originals and credited edits, or **Contributions** for edits to other people's songs. Sort your playlist, include smaller contributions and refresh on upload, on a schedule or manually.
+- Reviewers can also create **Reviewed** and **Contributions & Reviews** playlists. These refresh manually and exclude self-approvals.
+- **Refined share menu** adds **Copy Clean URL** to playlists. **Playlist cover art** preloads images for **Add to playlist**.
+
+### 🔍 Reviewing
+
+- A speech bubble marks prior reviewer activity. **Summary** brings submissions, revisions, comments and decisions together. Click a username to open their profile inside Spotify.
+- Preview earlier versions beside **Open on site**, restore individual lines and use **Approve with edits** to save corrections with credit.
+- Type a colon and two letters for emoji suggestions in comments, decision notes and **Sync feedback** replies.
+- Admins and moderators with staff access can choose **Split word > Shared dictionary** to update English syllable breaks for everyone.
+
+## v1.6.0-2f29cd8
+
+### ✍️ TTML Creator
+
+- Admins and moderators with staff access can right-click an English word and choose **Split word > Shared dictionary** to add or update a split for everyone. Choose **Keep whole** to prevent splitting.
+- The shared editor shows the full word, even when you start from a single syllable. Saving leaves your draft and personal splits unchanged.
+
+## v1.6.0-b2915a4
+
+### 🎤 Lyrics
+
+- **Auto split syllables on existing word syncs** now corrects misplaced syllable breaks in Apple Music, lrc.red and LRCLIB lyrics. Lyssna and Unison syncs keep their original splits.
+
+## v1.6.0-663833c
+
+### ✍️ TTML Creator
+
+- The editor and estimated playback now share Lyssna's English syllable guide. Once the API update rolls out, dictionary corrections will arrive automatically. Offline splitting and personal splits still work.
+- **Check formatting** can apply syllable corrections when the API suggests them. Moving a split keeps the timings. Merging pieces preserves the word's start and end.
+
+## v1.6.0-89fec8c
+
+### ✨ Highlights
+
+- Each Lyssna playlist type now has its own cover color and symbol. Use **Refresh** in **Account > Playlist** to update existing covers.
+
+## v1.6.0-a2aba07
+
+### ✨ Highlights
+
+- Choose **Account > Playlist > Playlist type** to create a separate **Contributions** playlist for credited edits to other people's songs.
+- Reviewers can also create **Reviewed** or **Contributions & Reviews** playlists. These include other people's syncs you approved and refresh manually.
+- Each playlist has its own artwork, sort order, and Spotify link. Your existing **Submissions** playlist stays linked.
+
+## v1.6.0-f3e7ed9
+
+### 🎤 Lyrics
+
+- Contributor pictures in lyric credits now overlap less, matching Lyssna App.
+
+## v1.6.0-5aa95c3
+
+### 🔍 Reviewing
+
+- Click usernames in the review queue, submission details, or **Summary** to open Lyssna profiles inside Spotify.
+
+## v1.6.0-3bb1564
+
+### 🎤 Lyrics
+
+- Romanization and translations beneath the lyrics now use the same lift, scaling, glow, and letter waves as the main line.
+
+## v1.6.0-4169eb6
+
+### ✨ Highlights
+
+- Click any artist in **Wanted** to open their Spotify profile. If the profile is unavailable, Spotify searches for that artist.
+
+## v1.6.0-9f7215c
+
+### 🛠️ Fixes
+
+- The lyrics source dropdown now has a subtle border and shadow to separate it from the background.
+
+## v1.6.0-f464340
+
+### 🛠️ Fixes
+
+- The lyrics source dropdown now leaves a small gap beside the toolbar so the two no longer overlap.
+
 ## v1.6.0-8112755
 
 ### ✨ Highlights
