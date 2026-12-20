@@ -322,6 +322,20 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
           "Words float in zero gravity, drift as they're sung and react when you move the window.",
           "gravity float",
         ),
+        ...((settings.space_gravity || searching) ? [
+          range("gravity_max_rotation", "Maximum rotation",
+            "Limit how far words tilt in either direction. Set 0° for upright text or 180° for full spins.",
+            "space gravity tilt angle", [0, 180, 1], "°"),
+          range("gravity_rotation_speed", "Rotation speed",
+            "Change how fast words spin without changing how they drift.",
+            "space gravity spin speed", [0, 300, 5], "%", settings.gravity_max_rotation === 0),
+          flag("gravity_bounce", "Bounce words apart",
+            "Make floating words bounce off each other. Lower the density for more room.",
+            "space gravity collisions anti overlap"),
+          flag("gravity_current_line", "Current line only",
+            "Fade between lines as they're sung. Keep backing vocals with their lead.",
+            "space gravity focus fade transition"),
+        ] : []),
         range(
           "gravity_word_density",
           "Word density",
@@ -329,7 +343,7 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
           "space gravity float words density fewer more",
           gravityDensityRange,
           "%",
-          !settings.space_gravity,
+          !settings.space_gravity || settings.gravity_current_line,
         ),
         flag(
           "lyrics_highlighter",
@@ -381,7 +395,7 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
         <SettingRow
           key="word-filter"
           label="Lyric styling"
-          help="Change how lyrics appear during playback. Sentence case capitalizes English lines, quotes and familiar names."
+          help="Change how lyrics appear during playback. Sentence case preserves existing sentence casing and styles lowercase lyrics, quotes and familiar names."
           keywords="unique word filters lowercase uppercase sentence case proper nouns brands meme gibberish wenomechainsama"
         >
           <Dropdown
@@ -400,8 +414,8 @@ export function visualRows(settings: Settings, onSettings: (patch: Partial<Setti
         flag(
           "canvas_lyrics",
           "Canvas in lyrics",
-          "Play Spotify Canvas or use Apple Music animated artwork in the Canvas layout.",
-          "video background",
+          "Show Spotify Canvas or Apple Music animated artwork. Choose Animated artwork as the background to blur the video around the edges.",
+          "video background ambient blur",
         ),
         <SettingRow key="animated_covers" label="Animated Artwork"
           keywords="motion artwork animated album cover video apple music canvas">

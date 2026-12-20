@@ -13,6 +13,7 @@ const stitchMs = 8;
 
 export type RecordingPass = {
   queuedAt?: number;
+  check?: GapCheck | null;
   placement?: { offsetMs: number; correlation?: number };
 };
 
@@ -36,9 +37,9 @@ type TileTiming = Pick<Tile, "index" | "ranges">;
 type CompactionCandidate = { tile: Tile; bitrate: number };
 export type RecordedSongInfo = { uri: string; title: string; artists: string; album?: string; cover?: string; duration?: number };
 type TrackRecording = { track?: RecordedSongInfo; uri: string; frames: number; sampleRate?: number; bytes?: number; savedAt?: number; duration?: number;
-  sealed?: boolean; sealVersion?: number; version?: 2 };
-export type RecordingVersion = 1 | 2;
-export type RecordingCoverage = { uri: string; frames: number; sampleRate: number; sealed?: boolean };
+  sealed?: boolean; sealVersion?: number; version?: 2 | 3 };
+export type RecordingVersion = 1 | 2 | 3;
+export type RecordingCoverage = { v2?: RecordingCoverage; version?: RecordingVersion; uri: string; frames: number; sampleRate: number; sealed?: boolean };
 export type RecordingUpdate = RecordingCoverage & { seconds: number[]; duration?: number };
 
 // Serialize writes for the same song across Spotify windows.
@@ -54,6 +55,15 @@ export function couldBeComplete(frames: number, duration: number, sampleRate: nu
 export function recordingPercent(saved: RecordingCoverage | undefined, duration: number, full: boolean) {
   if (!saved?.frames || duration <= 0) return;
   return full || saved.sealed ? 100 : Math.max(1, Math.min(99, Math.round(100 * saved.frames / (duration * saved.sampleRate / 1000))));
+}
+
+export function previousPercent(saved: RecordingCoverage | undefined, duration: number) {
+  if (!saved?.v2 || saved.sealed) return;
+  return saved.v2.sealed ? 100 : recordingPercent(saved.v2, duration, false);
+}
+
+export function recordingLabel(percent: number, v2?: number) {
+  return v2 === undefined ? percent + "%" : percent + "% / " + v2 + "%";
 }
 
 let database: Promise<IDBDatabase> | undefined;
@@ -91,6 +101,39 @@ const tileRange = (uri: string, first = 0, last = Number.MAX_SAFE_INTEGER) => ID
 // Older builds only read bare Spotify URIs, so they never treat compressed bytes as PCM.
 const opusUri = (uri: string) => `opus:${uri}`;
 const recordingUri = (uri: string) => uri.replace(/^opus:/, "");
+const upgradeUri = (uri: string) => "v3:" + uri;
+const publicUri = (uri: string) => recordingUri(uri).replace(/^v3:/, "");
+
+// A legacy recording stays playable while a separate V3 timeline fills. The final
+// seal and removal of the old timeline commit together, without copying audio.
+async function recordingLocation(store: IDBObjectStore, uri: string, latest: boolean): Promise<{ key: string; v2?: RecordingCoverage }> {
+  if (uri.startsWith("v3:")) return { key: uri };
+  const [raw, compact, upgrade] = await Promise.all([
+    result<TrackRecording | undefined>(store.get(uri)),
+    result<TrackRecording | undefined>(store.get(opusUri(uri))),
+    result(store.getKey(upgradeUri(uri))),
+  ]);
+  const version = raw?.version ?? compact?.version;
+  if (raw || compact) {
+    if (!latest || version === 3) return { key: uri };
+    const v2 = version === 2 ? {
+      uri, version, frames: (raw?.frames ?? 0) + (compact?.frames ?? 0),
+      sampleRate: compact?.sampleRate ?? raw?.sampleRate ?? legacySampleRate,
+      sealed: hasVerifiedSeal(raw) || hasVerifiedSeal(compact),
+    } : undefined;
+    return { key: upgradeUri(uri), v2 };
+  }
+  return { key: upgrade ? upgradeUri(uri) : uri };
+}
+
+async function storageKey(store: IDBObjectStore, uri: string, latest = false) {
+  return (await recordingLocation(store, uri, latest)).key;
+}
+
+async function latestLocation(uri: string) {
+  const db = await openRecording();
+  return recordingLocation(db.transaction("tracks").objectStore("tracks"), uri, true);
+}
 const coverage = (ranges: Range[]) => ranges.reduce((sum, { start, end }) => sum + end - start, 0);
 const tileBytes = (tile: Tile) => tile.samples.byteLength +
   (tile.opus ? tile.opus.packetSizes.byteLength + tile.opus.description.byteLength : 0);
@@ -373,8 +416,164 @@ function recordingTimeline(tiles: TileTiming[], sampleRate: number, total: numbe
   return { timeline, ranges, full };
 }
 
+type GapCheck = { start: number; end: number; probes: ReplayPacket[]; held: ReplayPacket[] };
+
+// Some capture stalls insert silence without advancing the music. Confirm
+// both shoulders against one continuous reference before moving any PCM.
+function matchesJoin(left: Float32Array, right: Float32Array, reference: Float32Array, gap: number) {
+  function score(a: Float32Array, at: number, stride: number) {
+    let aa = 0, bb = 0, ab = 0;
+    for (let i = 1; i < a.length; i += stride) {
+      const x = a[i] - .85 * a[i - 1];
+      const y = reference[at + i] - .85 * reference[at + i - 1];
+      aa += x * x;
+      bb += y * y;
+      ab += x * y;
+    }
+    return aa * stride > a.length * 1e-8 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+  }
+  let best = 0, join = -1;
+  for (let i = left.length; i <= reference.length - right.length; i++) {
+    const match = score(left, i - left.length, 32);
+    if (match > best) { best = match; join = i; }
+  }
+  return best > .94 && join + gap + right.length <= reference.length &&
+    score(left, join - left.length, 1) > .96 && score(right, join, 1) > .96 &&
+    score(right, join + gap, 1) < .9;
+}
+
+async function pcmRange(store: IDBObjectStore, key: string, start: number, end: number, rate: number) {
+  const tiles = await result<Tile[]>(store.getAll(tileRange(key, Math.floor(start / rate), Math.floor((end - 1) / rate))));
+  const bytes = new Uint8Array((end - start) * 6);
+  let cursor = start;
+  for (const tile of tiles) {
+    if (!(tile.samples instanceof Uint8Array) || tile.opus) return;
+    const base = tile.index * rate;
+    for (const range of tile.ranges) {
+      const from = Math.max(base + range.start, start), to = Math.min(base + range.end, end);
+      if (to <= from) continue;
+      if (from !== cursor) return;
+      bytes.set(tile.samples.subarray((from - base) * 6, (to - base) * 6), (from - start) * 6);
+      cursor = to;
+    }
+  }
+  if (cursor === end) return bytes;
+}
+
+function mono24(bytes: Uint8Array) {
+  const mono = new Float32Array(bytes.length / 6);
+  for (let i = 0; i < mono.length; i++)
+    mono[i] = (pcm24(bytes, i * 6) + pcm24(bytes, i * 6 + 3)) / 0x1000000;
+  return mono;
+}
+
+// Repair from left to right. While other gaps remain, only the prefix
+// reaches an edge where we can move audio without opening another hole.
+async function closeInsertedGap(store: IDBObjectStore, key: string, rate: number, total: number,
+  timeline: Range[], reference: Float32Array, seconds: number[]) {
+  const [a, b] = timeline;
+  const gap = b.start - a.end, probe = Math.round(rate * .07);
+  const prefix = timeline.length > 2 || a.end - a.start < b.end - b.start;
+  const part = prefix ? a : b;
+  const shift = prefix ? gap : -gap;
+  if (Math.max(a.start + (prefix ? gap : 0),
+      total - timeline.at(-1)!.end + (prefix ? 0 : gap)) > rate * recordingEdgeToleranceMs / 1000) return false;
+  const left = await pcmRange(store, key, a.end - probe, a.end, rate);
+  const right = await pcmRange(store, key, b.start, b.start + probe, rate);
+  if (!left || !right || !matchesJoin(mono24(left), mono24(right), reference, gap)) return false;
+  const from = part.start + shift, to = part.end + shift;
+  const first = Math.floor(Math.min(from, part.start) / rate), last = Math.floor((Math.max(to, part.end) - 1) / rate);
+  const writeId = crypto.randomUUID();
+  // Copy against the shift direction so later reads always see the original
+  // samples. Bound memory even for gaps far from either end of a song.
+  for (let i = first; i <= last; i++) {
+    const index = prefix ? last - (i - first) : i;
+    const tile = await result<Tile | undefined>(store.get([key, index]));
+    if (!tile || !(tile.samples instanceof Uint8Array) || tile.opus)
+      throw new Error("Missing raw recording tile during gap repair.");
+    const base = tile.index * rate;
+    if (tile.ranges.some(r => base + r.start < part.end && base + r.end > part.start &&
+        (base + r.start < part.start || base + r.end > part.end)))
+      throw new Error("Recording duration changed during gap repair.");
+    const start = Math.max(from, base), end = Math.min(to, base + rate);
+    const pcm = tile.samples;
+    pcm.fill(0, Math.max(0, part.start - base) * 6, Math.max(0, Math.min(rate, part.end - base)) * 6);
+    tile.ranges = tile.ranges.filter(r => base + r.end <= part.start || base + r.start >= part.end);
+    if (end > start) {
+      const bytes = await pcmRange(store, key, start - shift, end - shift, rate);
+      if (!bytes) throw new Error("Incomplete source audio during gap repair.");
+      pcm.set(bytes, (start - base) * 6);
+      tile.ranges = mergeRanges([...tile.ranges, { start: start - base, end: end - base }]);
+    }
+    tile.writeId = writeId;
+    store.put(tile);
+    seconds.push(tile.index);
+  }
+  return true;
+}
+
+async function inspectGap(store: IDBObjectStore, key: string, rate: number, duration: number,
+  pass: RecordingPass, packets: ReplayPacket[], seconds: number[], known?: Range[]) {
+  const total = Math.ceil(rate * duration / 1000);
+  if (pass.check === undefined) {
+    const timeline = known ?? recordingTimeline(await readTileTimings(store, key), rate, total, duration).timeline;
+    pass.check = null;
+    if (timeline.length < 2) return;
+    const [a, b] = timeline;
+    const length = b.start - a.end;
+    if (length < rate * .008 || length > rate * .060 || a.end - a.start < rate * .3 ||
+        b.end - b.start < rate * .3 || Math.max(a.start, total - timeline.at(-1)!.end) > rate * recordingEdgeToleranceMs / 1000) return;
+    pass.check = { start: a.end, end: b.start, probes: [], held: [] };
+    if (key.startsWith("v3:")) {
+      const legacy = publicUri(key);
+      const old = await result<TrackRecording | undefined>(store.transaction.objectStore("tracks").get(legacy));
+      if (old?.version === 2 && old.sampleRate === rate) {
+        const margin = Math.round(rate * .28);
+        const bytes = await pcmRange(store, legacy, a.end - margin, b.start + margin, rate);
+        if (bytes && await closeInsertedGap(store, key, rate, total, timeline, mono24(bytes), seconds)) {
+          pass.check = timeline.length > 2 ? undefined : null;
+          return;
+        }
+      }
+    }
+  }
+  const check = pass.check;
+  if (!check || !packets.length) return;
+  const margin = Math.round(rate * .2);
+  const endOf = (packet: ReplayPacket) => packet.startFrame + packet.samples.length / channels;
+  for (const packet of packets) {
+    if (endOf(packet) <= check.start - margin || packet.startFrame >= check.end + margin) continue;
+    const last = check.probes.at(-1);
+    if (last && endOf(last) !== packet.startFrame) check.probes.length = 0;
+    check.probes.push(packet);
+  }
+  // Buffer just the writes touching the gap until we can compare both sides.
+  if (endOf(packets[packets.length - 1]) < check.end + margin) {
+    for (let i = 0; i < packets.length;) {
+      if (packets[i].startFrame < check.end && endOf(packets[i]) > check.start)
+        check.held.push(...packets.splice(i, 1));
+      else i++;
+    }
+    return;
+  }
+  pass.check = null;
+  packets.unshift(...check.held);
+  if (!check.probes.length) return;
+  const first = check.probes[0].startFrame;
+  const reference = new Float32Array(endOf(check.probes[check.probes.length - 1]) - first);
+  for (const packet of check.probes)
+    reference.set(replayMono(packet.samples, packet.samples.length / channels), packet.startFrame - first);
+  const { timeline } = recordingTimeline(await readTileTimings(store, key), rate, total, duration);
+  if (timeline.length < 2 || timeline[0].end !== check.start || timeline[1].start !== check.end) return;
+  const moved = await closeInsertedGap(store, key, rate, total, timeline, reference, seconds);
+  if (timeline.length > 2) {
+    pass.check = undefined;
+    if (moved && pass.placement) pass.placement.offsetMs += (check.end - check.start) * 1000 / rate;
+  }
+}
+
 async function sealRecording(tracks: IDBObjectStore, tiles: IDBObjectStore, raw: TrackRecording | undefined,
-  compact: TrackRecording | undefined, uri: string, duration: number) {
+  compact: TrackRecording | undefined, uri: string, duration: number, seconds: number[]) {
   if (hasVerifiedSeal(raw) || hasVerifiedSeal(compact)) return true;
   const record = raw ?? compact;
   const sampleRate = raw?.sampleRate ?? compact?.sampleRate ?? legacySampleRate;
@@ -384,7 +583,14 @@ async function sealRecording(tracks: IDBObjectStore, tiles: IDBObjectStore, raw:
   ]);
   const byIndex = new Map(rawTiles.map((tile) => [tile.index, tile]));
   if (sampleRate === opusSampleRate) for (const tile of encodedTiles) byIndex.set(tile.index, tile);
-  const { full } = recordingTimeline([...byIndex.values()], sampleRate, Math.ceil(duration * sampleRate / 1000), duration);
+  const total = Math.ceil(duration * sampleRate / 1000);
+  let { full, timeline } = recordingTimeline([...byIndex.values()], sampleRate, total, duration);
+  while (!full && !compact?.frames && uri.startsWith("v3:") && timeline.length >= 2) {
+    const before = seconds.length;
+    await inspectGap(tiles, uri, sampleRate, duration, {}, [], seconds, timeline);
+    if (seconds.length === before) break;
+    ({ full, timeline } = recordingTimeline(await readTileTimings(tiles, uri), sampleRate, total, duration));
+  }
   if (full) tracks.put({ ...record, sealed: true, sealVersion: recordingSealVersion });
   return full;
 }
@@ -414,18 +620,23 @@ async function savePackets(uri: string, packets: ReplayPacket[]) {
       const compactFrames = compact?.frames ?? 0;
       const sampleRate = previous?.frames ? previous.sampleRate ?? legacySampleRate : compact?.sampleRate ??
         (canEncodeOpus() && packets[0].bitrate ? opusSampleRate : packets[0].sampleRate);
-      const changes = writeTiles(packets.map((packet) => {
+      const aligned = packets.map((packet) => {
         const resampled = resampleReplay(packet, sampleRate);
         const offset = Math.round((packet.pass.placement?.offsetMs ?? 0) * sampleRate / 1000);
         return { ...resampled, startFrame: resampled.startFrame + offset };
-      }), sampleRate);
+      });
       const seconds: number[] = [];
+      const pass = packets[0].pass;
+      const eligible = !compactFrames && previous?.version === 3 && couldBeComplete(previous.frames, duration, sampleRate);
+      if (eligible && pass.check !== null && aligned.every(packet => packet.pass === pass))
+        await inspectGap(tiles, uri, sampleRate, duration, pass, aligned, seconds);
+      const changes = writeTiles(seconds.length ? [] : aligned, sampleRate);
       const next: TrackRecording = {
         uri, sampleRate, frames: previous?.frames ?? 0, bytes: previous ? previous.bytes : 0, savedAt: Date.now(),
-        track: previous?.track ?? compact?.track,
+        track: previous?.track ?? compact?.track ?? (uri.startsWith("v3:") && !previous
+          ? (await result<TrackRecording | undefined>(tracks.get(publicUri(uri))))?.track : undefined),
         duration: duration || previous?.duration || compact?.duration,
-        // Filling gaps in a v1 recording keeps the track in its original generation.
-        version: previous?.version ?? compact?.version ?? (previous?.frames || compactFrames ? undefined : 2),
+        version: 3,
       };
       await Promise.all([...changes].map(async ([index, writes]) => {
         if (compactFrames && await result(tiles.getKey([encodedUri, index]))) return;
@@ -455,7 +666,8 @@ async function savePackets(uri: string, packets: ReplayPacket[]) {
       }));
       if (seconds.length) {
         tracks.put(next);
-        const sealed = await sealRecording(tracks, tiles, next, compact, uri, duration);
+        const sealed = await sealRecording(tracks, tiles, next, compact, uri, duration, seconds);
+        if (sealed && uri.startsWith("v3:")) deleteRecordingEntries(transaction, publicUri(uri));
         summary = { uri, sampleRate, frames: next.frames + compactFrames, sealed, seconds, duration };
       }
     }
@@ -465,7 +677,7 @@ async function savePackets(uri: string, packets: ReplayPacket[]) {
     throw error;
   }
   await done;
-  return { summary, candidates };
+  return { summary: summary && { ...summary, uri: publicUri(uri), version: 3 as const }, candidates };
 }
 
 async function compactRecordings(candidates: CompactionCandidate[]) {
@@ -518,11 +730,13 @@ async function compactTile(db: IDBDatabase, tile: Tile, { bytes, ...opus }: Opus
   await done;
 }
 
-export async function recordedCoverage(uri: string): Promise<RecordingCoverage | undefined> {
+export async function recordedCoverage(uri: string, latest = false): Promise<RecordingCoverage | undefined> {
   const db = await openRecording();
   const store = db.transaction("tracks").objectStore("tracks");
+  const { key, v2 } = await recordingLocation(store, uri, latest);
+  uri = key;
   const [raw, compact]: (TrackRecording | undefined)[] = await Promise.all([result(store.get(uri)), result(store.get(opusUri(uri)))]);
-  if (raw || compact) return { uri, frames: (raw?.frames ?? 0) + (compact?.frames ?? 0),
+  if (raw || compact) return { v2, uri: publicUri(uri), version: raw?.version ?? compact?.version ?? 1, frames: (raw?.frames ?? 0) + (compact?.frames ?? 0),
     sampleRate: compact?.sampleRate ?? raw?.sampleRate ?? legacySampleRate, sealed: hasVerifiedSeal(raw) || hasVerifiedSeal(compact) };
 }
 
@@ -531,6 +745,7 @@ export async function readRecordedTiles(uri: string, first: number, last: number
   const transaction = db.transaction(["tracks", "tiles"]);
   const tracks = transaction.objectStore("tracks");
   const tiles = transaction.objectStore("tiles");
+  uri = await storageKey(tracks, uri);
   const compactUri = opusUri(uri);
   const [raw, compact, rawTiles, compactTiles] = await Promise.all([
     result<TrackRecording | undefined>(tracks.get(uri)),
@@ -582,7 +797,9 @@ export async function readRecordedClip(context: AudioContext, uri: string, fromM
 
 export async function recordedTileBounds(uri: string) {
   const db = await openRecording();
-  const tiles = db.transaction("tiles").objectStore("tiles");
+  const tx = db.transaction(["tracks", "tiles"]);
+  uri = await storageKey(tx.objectStore("tracks"), uri);
+  const tiles = tx.objectStore("tiles");
   const ranges = [tileRange(uri), tileRange(opusUri(uri))];
   const edges = await Promise.all(ranges.flatMap((range) => [
     result(tiles.openKeyCursor(range)),
@@ -598,6 +815,7 @@ async function deleteRecording(uri: string) {
     const transaction = db.transaction(["tiles", "tracks"], "readwrite");
     const done = complete(transaction);
     deleteRecordingEntries(transaction, uri);
+    deleteRecordingEntries(transaction, upgradeUri(uri));
     await done;
   });
   window.dispatchEvent(new CustomEvent(savedAudioCleared, { detail: uri }));
@@ -618,8 +836,12 @@ async function trackRecords() {
   return result<TrackRecording[]>(db.transaction("tracks").objectStore("tracks").getAll());
 }
 
-function v2RecordingUris(records: TrackRecording[]) {
-  return new Set(records.filter((record) => record.version === 2).map((record) => recordingUri(record.uri)));
+function recordingVersions(records: TrackRecording[]) {
+  const versions = new Map<string, RecordingVersion>();
+  for (const record of records) {
+    if (record.version) versions.set(recordingUri(record.uri), record.version);
+  }
+  return versions;
 }
 
 // Add searchable labels without touching audio tiles or the recording date.
@@ -628,7 +850,7 @@ export async function cacheRecordedSongs(songs: RecordedSongInfo[]) {
   const tx = db.transaction("tracks", "readwrite");
   const store = tx.objectStore("tracks");
   for (const track of songs) {
-    for (const key of [track.uri, opusUri(track.uri)]) {
+    for (const key of [track.uri, opusUri(track.uri), upgradeUri(track.uri), opusUri(upgradeUri(track.uri))]) {
       const read = store.get(key);
       read.onsuccess = () => {
         const record: TrackRecording | undefined = read.result;
@@ -643,11 +865,16 @@ export async function listRecordedTracks() {
   const tracks = new Map<string, { key: string; bytes?: number; savedAt: number; version: RecordingVersion;
     track?: RecordedSongInfo; duration?: number; coverage: RecordingCoverage }>();
   const records = await trackRecords();
-  const v2 = v2RecordingUris(records);
+  const versions = recordingVersions(records);
+  // Sum storage across generations, but show progress only for the newest timeline.
+  records.sort((a, b) => (a.version ?? 1) - (b.version ?? 1));
   for (const record of records) {
     if (!record.frames) continue;
-    const key = recordingUri(record.uri);
+    const key = publicUri(record.uri);
     const previous = tracks.get(key);
+    const version = versions.get(recordingUri(record.uri)) ?? 1;
+    const same = previous?.version === version ? previous : undefined;
+    const v2 = version === 3 && previous?.version === 2 ? previous.coverage : same?.coverage.v2;
     tracks.set(key, {
       key,
       bytes: record.bytes === undefined || (previous && previous.bytes === undefined)
@@ -655,9 +882,9 @@ export async function listRecordedTracks() {
       savedAt: Math.max(record.savedAt ?? 0, previous?.savedAt ?? 0),
       track: record.track ?? previous?.track,
       duration: record.duration || previous?.duration || record.track?.duration,
-      coverage: { uri: key, frames: record.frames + (previous?.coverage.frames ?? 0),
-        sampleRate: record.sampleRate ?? legacySampleRate, sealed: hasVerifiedSeal(record) || !!previous?.coverage.sealed },
-      version: v2.has(key) ? 2 : 1,
+      coverage: { uri: key, version, v2, frames: record.frames + (same?.coverage.frames ?? 0),
+        sampleRate: record.sampleRate ?? legacySampleRate, sealed: hasVerifiedSeal(record) || !!same?.coverage.sealed },
+      version,
     });
   }
   return [...tracks.values()].sort((a, b) => b.savedAt - a.savedAt);
@@ -713,9 +940,9 @@ export async function clearV1RecordedAudio() {
   const request = transaction.objectStore("tracks").getAll() as IDBRequest<TrackRecording[]>;
   request.onsuccess = () => {
     const records = request.result;
-    const v2 = v2RecordingUris(records);
+    const versions = recordingVersions(records);
     const uris = new Set(records.map((record) => recordingUri(record.uri)));
-    old = [...uris].filter((uri) => !v2.has(uri));
+    old = [...uris].filter((uri) => !versions.has(uri));
     for (const uri of old) deleteRecordingEntries(transaction, uri);
   };
   await done;
@@ -746,8 +973,12 @@ export function createCapturedReplay(onSaved: (summary: RecordingUpdate) => void
           try {
             const saved = await withRecordingWrite(uri, async () => {
               if (removing.has(uri)) return;
-              await alignReplayPasses(uri, packets, onAligned);
-              if (!removing.has(uri)) return savePackets(uri, packets);
+              const { key, v2 } = await latestLocation(uri);
+              await alignReplayPasses(key, packets, onAligned);
+              if (removing.has(uri)) return;
+              const saved = await savePackets(key, packets);
+              if (saved.summary && !saved.summary.sealed) saved.summary.v2 = v2;
+              return saved;
             });
             if (!saved || removing.has(uri)) continue;
             const { summary, candidates } = saved;
@@ -805,6 +1036,7 @@ async function readRecordingLayout(uri: string, duration: number) {
   const transaction = db.transaction(["tiles", "tracks"]);
   const tileStore = transaction.objectStore("tiles");
   const tracks = transaction.objectStore("tracks");
+  uri = await storageKey(tracks, uri);
   const [rawTiles, encodedTiles, track]: [Tile[], Tile[], TrackRecording | undefined] = await Promise.all([
     result(tileStore.getAll(tileRange(uri))), result(tileStore.getAll(tileRange(opusUri(uri)))), result(tracks.get(uri)),
   ]);
@@ -836,7 +1068,7 @@ function readTileTimings(store: IDBObjectStore, uri: string) {
   });
 }
 
-async function readRecordingTiming(uri: string, duration: number, signal?: AbortSignal) {
+async function readRecordingTiming(uri: string, duration: number, signal?: AbortSignal, latest = false) {
   const db = await openRecording();
   signal?.throwIfAborted();
   const transaction = db.transaction(["tiles", "tracks"]);
@@ -847,6 +1079,7 @@ async function readRecordingTiming(uri: string, duration: number, signal?: Abort
   try {
     const tileStore = transaction.objectStore("tiles");
     const tracks = transaction.objectStore("tracks");
+    uri = await storageKey(tracks, uri, latest);
     const compactUri = opusUri(uri);
     const [raw, compact] = await Promise.all([
       result<TrackRecording | undefined>(tracks.get(uri)), result<TrackRecording | undefined>(tracks.get(compactUri)),
@@ -869,7 +1102,7 @@ async function readRecordingTiming(uri: string, duration: number, signal?: Abort
 }
 
 async function nextMissingRecordingPosition(uri: string, duration: number, positionMs: number, signal: AbortSignal) {
-  const layout = await readRecordingTiming(uri, duration, signal);
+  const layout = await readRecordingTiming(uri, duration, signal, true);
   if (!layout || layout.full) return;
   const { timeline, total, sampleRate } = layout;
   const gaps = unrecordedRanges(timeline, 0, total);
@@ -882,11 +1115,12 @@ async function nextMissingRecordingPosition(uri: string, duration: number, posit
   return next && Math.max(0, next.start * 1000 / sampleRate - 1000);
 }
 
-export async function isRecordingComplete(uri: string, duration: number) {
-  const coverage = await recordedCoverage(uri);
+export async function isRecordingComplete(uri: string, duration: number, latest = false) {
+  const coverage = await recordedCoverage(uri, latest);
   if (coverage?.sealed) return true;
+  if (latest) return false;
   if (!coverage || !couldBeComplete(coverage.frames, duration, coverage.sampleRate)) return false;
-  return (await readRecordingTiming(uri, duration))?.full ?? false;
+  return (await readRecordingTiming(uri, duration, undefined, latest))?.full ?? false;
 }
 
 async function readRecording(uri: string, positionMs: number, duration: number, completeOnly: boolean, includeGaps = false): Promise<SavedRecording | undefined> {

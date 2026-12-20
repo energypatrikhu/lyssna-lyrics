@@ -35,6 +35,7 @@
   font: inherit;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
 }
 .ttml-recording-trigger:is(:hover, [aria-expanded="true"]) {
@@ -44,7 +45,7 @@
 /* Append an implicit track after Spotify's named [last] duration column.
    Keep Spotify's own responsive grid template and native controls intact. */
 .main-trackList-trackListRowGrid:has(> :is(.lyssna-recorded-header, .lyssna-recorded-ring)) {
-  grid-auto-columns: 92px;
+  grid-auto-columns: var(--lyssna-recorded-width, 112px);
   /* Spotify overlays its 32px column chooser at the header's inline end.
      Leave the same gutter on rows to keep percentages centered. */
   padding-inline-end: 40px;
@@ -64,10 +65,35 @@
 .lyssna-recorded-ring.ttml-recording-trigger {
   pointer-events: none;
 }
+.lyssna-recorded-header {
+  position: relative;
+  height: 100%;
+  align-items: center;
+}
+.lyssna-recorded-header > .main-trackList-rowSeperator {
+  position: absolute;
+  inset-inline-start: -12px;
+  touch-action: none;
+  user-select: none;
+}
 .lyssna-recorded-header button {
   padding: 0;
   font: inherit;
   cursor: pointer;
+}
+[data-lyssna-column-order] .main-trackList-trackListHeaderRow {
+  user-select: none;
+}
+[data-lyssna-column-order] [data-lyssna-dragging] {
+  opacity: .55;
+}
+[data-lyssna-column-order] [data-lyssna-drop] {
+  --drop-edge: 2px;
+  box-shadow: inset var(--drop-edge) 0 var(--text-bright-accent, #1ed760);
+}
+[data-lyssna-column-order] [data-lyssna-drop="after"]:dir(ltr),
+[data-lyssna-column-order] [data-lyssna-drop="before"]:dir(rtl) {
+  --drop-edge: -2px;
 }
 .lyssna-recorded-header button svg {
   width: 16px;
@@ -83,15 +109,20 @@
   > [aria-sort]:not(.lyssna-recorded-header, [aria-sort="none"]) .main-trackList-sortable > svg[style*="--text-bright-accent"] {
   display: none;
 }
+.ttml-recording[data-v2], .lyssna-recorded-ring[data-v2] {
+  --recording-color: #ffd45a;
+}
 .ttml-recording-ring {
+  flex: none;
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: conic-gradient(var(--spice-button, #1ed760) var(--recorded), #ffffff30 0);
+  background: conic-gradient(var(--recording-color, var(--spice-button, #1ed760)) var(--recorded),
+    #ffd45a 0 var(--v2-recorded, 0%), #ffffff30 0);
   mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
 }
 .ttml-recording-ring[data-complete] {
-  background: var(--spice-button, #1ed760);
+  background: var(--recording-color, var(--spice-button, #1ed760));
 }
 .ttml-recording-popover:popover-open {
   position: fixed;
@@ -162,7 +193,6 @@
   font-size: 11.5px;
 }
 .ttml-recording-status > span:nth-child(2) { color: #f5f5f5; font-weight: 700; font-variant-numeric: tabular-nums; }
-.ttml-recording-status[data-complete] > span:nth-child(2) { color: #63e68e; }
 .ttml-recording-status progress {
   appearance: none;
   grid-column: 1 / -1;
@@ -171,7 +201,7 @@
   border: 0;
 }
 .ttml-recording-status progress::-webkit-progress-bar { border-radius: 3px; background: #ffffff14; }
-.ttml-recording-status progress::-webkit-progress-value { border-radius: 3px; background: #1ed760; }
+.ttml-recording-status progress::-webkit-progress-value { border-radius: 3px; background: var(--recording-color, #1ed760); }
 .ttml-recording-actions,
 .ttml-recording-manage { display: grid; gap: 5px; }
 .ttml-recording-actions:empty { display: none; }

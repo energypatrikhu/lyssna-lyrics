@@ -1,9 +1,11 @@
 import { createElement } from "react";
 import { PlaylistExportMenu } from "./playlist-export-menu";
+import { playlistColumnOrder } from "./playlist-column-order";
+import { getSettings, SETTINGS_CHANGED_EVENT } from "../enhancements/config";
 import type { Host } from "../host";
 import { Spicetify } from "../enhancements/compat";
 import { rowSelector, spotifyTrackRow } from "../enhancements/features/unavailableTrackMenu";
-import { couldBeComplete, isRecordingComplete, listRecordedTracks, recordingPercent, savedAudioCleared,
+import { couldBeComplete, isRecordingComplete, listRecordedTracks, previousPercent, recordingLabel, recordingPercent, savedAudioCleared,
   savedAudioUpdated, type RecordingCoverage } from "./captured-replay";
 import { exportStored, type RecordedPlaylist } from "./stored-export";
 import { recordingExportEnabled, type RecordingFormat } from "./recording-export";
@@ -45,6 +47,9 @@ export function playlistFiles(playlist: RecordedPlaylist, saved: Map<string, Sav
 }
 
 export function startPlaylistRecordings(host: Host) {
+  const widthKey = "lyssna:recorded-column-width";
+  const clampWidth = (width: number) => Math.max(96, Math.min(240, Math.round(width)));
+  let width = clampWidth(Number(localStorage.getItem(widthKey)) || 112);
   let route: string | undefined;
   let cleanup: (() => void) | undefined;
   async function watch(id: string) {
@@ -75,7 +80,48 @@ export function startPlaylistRecordings(host: Host) {
     sort.title = "Sort by recording progress";
     column.append(sort);
     let grid: HTMLElement | null = null;
+    let stopOrdering: (() => void) | undefined;
+    const divider = document.createElement("div");
+    divider.className = "main-trackList-rowSeperator";
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-label", "Resize Recorded column");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-valuemin", "96");
+    divider.setAttribute("aria-valuemax", "240");
+    divider.dataset.skipInKeyboardNav = "true";
+    column.prepend(divider);
+    function resize(next: number, persist = false) {
+      width = clampWidth(next);
+      grid?.style.setProperty("--lyssna-recorded-width", width + "px");
+      divider.setAttribute("aria-valuenow", String(width));
+      if (persist) localStorage.setItem(widthKey, String(width));
+    }
+    const direction = () => getComputedStyle(column).direction === "rtl" ? 1 : -1;
+    divider.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      event.stopPropagation();
+      divider.setPointerCapture(event.pointerId);
+      const start = width, sign = direction();
+      divider.onpointermove = move => {
+        if (move.pointerId === event.pointerId) resize(start + sign * (move.clientX - event.clientX));
+      };
+    };
+    divider.onlostpointercapture = () => {
+      divider.onpointermove = null;
+      resize(width, true);
+    };
+    divider.ondblclick = () => resize(112, true);
+    divider.onkeydown = event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      event.stopPropagation();
+      resize(width + direction() * (event.key === "ArrowLeft" ? -8 : 8), true);
+    };
     function detachColumn() {
+      stopOrdering?.();
+      stopOrdering = undefined;
+      grid?.style.removeProperty("--lyssna-recorded-width");
       column.remove();
       const count = column.getAttribute("aria-colindex");
       if (grid && count && grid.getAttribute("aria-colcount") === count)
@@ -146,23 +192,39 @@ export function startPlaylistRecordings(host: Host) {
         if (ring.getAttribute("aria-colindex") !== index) ring.setAttribute("aria-colindex", index);
         stale.delete(ring);
         markers.add(ring);
-        const label = percent + "% recorded";
+        const v2 = previousPercent(entry, durations.get(uri) || 0);
+        const label = v2 === undefined ? (entry?.version === 2 ? "V2 " : "") + percent + "% recorded" : "V3 " + percent + "% / V2 " + v2 + "% recorded";
         if (ring.title !== label) {
           ring.title = label;
+          ring.toggleAttribute("data-v2", entry?.version === 2);
           ring.setAttribute("aria-label", label);
           ring.style.setProperty("--recorded", percent + "%");
           ring.firstElementChild!.toggleAttribute("data-complete", percent >= 100);
-          ring.lastElementChild!.textContent = percent + "%";
+          if (v2 === undefined) ring.style.removeProperty("--v2-recorded");
+          else ring.style.setProperty("--v2-recorded", v2 + "%");
+          ring.lastElementChild!.textContent = recordingLabel(percent, v2);
         }
       }
-      if (grid !== activeGrid) detachColumn();
-      grid = activeGrid;
-      const headings = grid?.querySelector(".main-trackList-trackListHeaderRow");
+      if (grid !== activeGrid) {
+        detachColumn();
+        grid = activeGrid;
+        if (grid) resize(width);
+      }
+      const headings = grid?.querySelector<HTMLElement>(".main-trackList-trackListHeaderRow");
       if (grid && headings) {
-        if (column.parentElement !== headings) headings.append(column);
+        if (column.parentElement !== headings) {
+          stopOrdering?.();
+          stopOrdering = undefined;
+          headings.append(column);
+        }
         const count = headings.querySelectorAll(":scope > [role=columnheader]").length;
         if (column.getAttribute("aria-colindex") !== String(count)) column.setAttribute("aria-colindex", String(count));
         if (grid.getAttribute("aria-colcount") === String(count - 1)) grid.setAttribute("aria-colcount", String(count));
+        if (getSettings().dragPlaylistColumns) stopOrdering ??= playlistColumnOrder(grid, headings);
+        else if (stopOrdering) {
+          stopOrdering();
+          stopOrdering = undefined;
+        }
       }
       stale.forEach(marker => { marker.remove(); markers.delete(marker); });
     }
@@ -186,6 +248,7 @@ export function startPlaylistRecordings(host: Host) {
       if (wasFull !== !!coverage.sealed) update();
       else schedule();
     }, { signal });
+    window.addEventListener(SETTINGS_CHANGED_EVENT, schedule, { signal });
     observer.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "data-uri", "aria-rowindex"] });
     update();
     // Older tracks may predate the seal. Inspect timing only near 100%.
@@ -193,7 +256,7 @@ export function startPlaylistRecordings(host: Host) {
       if (signal.aborted) break;
       const duration = durations.get(item.key) || item.duration;
       const { sealed, frames, sampleRate } = item.coverage;
-      if (!saved.has(item.key) || sealed || !duration || !couldBeComplete(frames, duration, sampleRate)) continue;
+      if (!saved.has(item.key) || item.version === 3 || sealed || !duration || !couldBeComplete(frames, duration, sampleRate)) continue;
       if (await isRecordingComplete(item.key, duration).catch(() => false) && saved.get(item.key) === item.coverage) {
         item.coverage.sealed = true;
         update();

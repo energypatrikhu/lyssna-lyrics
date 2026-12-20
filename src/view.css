@@ -832,9 +832,36 @@ body:has(> .lyssna-lyrics-host) :is(.Root__main-view, .main-view-panel, #main-vi
   object-fit: cover;
 }
 
-.lyssna-lyrics-view .canvas-lyrics:not(.narrow) .lyrics-canvas-cover > video:not([data-motion-cover]) {
+.lyssna-lyrics-view .canvas-lyrics:not(.narrow, [data-ambient-canvas]) .lyrics-canvas-cover > video:not([data-motion-cover]) {
   /* Crop thin borders in Spotify Canvas videos. */
   transform: scale(1.18);
+}
+
+/* Wait for the blurred frame before blending the foreground into it. */
+.lyssna-lyrics-view .lyrics-canvas-backdrop:has(> canvas[data-painted])
+  ~ [data-ambient-canvas]:not(.narrow) .lyrics-canvas-cover {
+  opacity: 0.75;
+}
+
+.lyssna-lyrics-view .lyrics-canvas-backdrop:has(> canvas[data-painted])
+  ~ .canvas-lyrics[data-ambient-canvas]:not(.narrow) .lyrics-album > .lyrics-canvas-cover {
+  mask-image: linear-gradient(var(--canvas-direction),
+    #000 68%, #000d 77%, #0006 88%, #0002 94%, transparent);
+}
+
+/* The visible top is 9 / 118 of the way down the oversized video.
+   Keep this fade separate from the side mask so right-side artwork mirrors. */
+.lyssna-lyrics-view .lyrics-canvas-backdrop:has(> canvas[data-painted])
+  ~ [data-ambient-canvas]:not(.narrow) .lyrics-canvas-cover > video {
+  mask-image: linear-gradient(
+    transparent 7.63%,
+    #0005 calc(7.63% + var(--canvas-top-fade, 18.64%) / 2),
+    #000 calc(7.63% + var(--canvas-top-fade, 18.64%))
+  );
+}
+
+.lyssna-lyrics-view.immersive [data-ambient-canvas] {
+  --canvas-top-fade: 15.25%;
 }
 
 .lyssna-lyrics-view :is(.canvas-lyrics, .instrumental-canvas):not(.narrow) .lyrics-canvas-cover::after {
@@ -3262,7 +3289,7 @@ body:has(> .lyssna-lyrics-host) :is(.Root__main-view, .main-view-panel, #main-vi
   --instrumental-details-bottom: 22px;
 }
 
-.lyssna-lyrics-view .lyrics-instrumental-backdrop {
+.lyssna-lyrics-view .lyrics-canvas-backdrop {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -3270,17 +3297,32 @@ body:has(> .lyssna-lyrics-host) :is(.Root__main-view, .main-view-panel, #main-vi
   pointer-events: none;
 }
 
-.lyssna-lyrics-view .lyrics-instrumental-backdrop > :is(img, canvas) {
+.lyssna-lyrics-view .lyrics-canvas-backdrop > :is(img, canvas) {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
 
-.lyssna-lyrics-view .lyrics-instrumental-backdrop > img {
+.lyssna-lyrics-view .lyrics-canvas-backdrop > img {
   object-fit: cover;
   transform: scale(1.3);
   filter: blur(36px) saturate(2.5) brightness(var(--canvas-backdrop-brightness));
+}
+
+.lyssna-lyrics-view .lyrics-canvas-backdrop > canvas:not([data-painted]),
+.lyssna-lyrics-view .lyrics-canvas-backdrop:has(canvas[data-painted]) > img {
+  visibility: hidden;
+}
+
+/* On macOS blur the enlarged surface in CSS, with room to sample past each edge. */
+.lyssna-lyrics-view .lyrics-canvas-backdrop > canvas[data-css-blur] {
+  --canvas-blur: clamp(16px, 5cqw, 80px);
+  --canvas-bleed: calc(3 * var(--canvas-blur));
+  inset: calc(-1 * var(--canvas-bleed));
+  width: calc(100% + 2 * var(--canvas-bleed));
+  height: calc(100% + 2 * var(--canvas-bleed));
+  filter: blur(var(--canvas-blur)) saturate(2.5) brightness(var(--canvas-backdrop-brightness));
 }
 
 .lyssna-lyrics-view .instrumental-canvas.toolbar-bottom {
@@ -4056,4 +4098,11 @@ body:has(> .lyssna-lyrics-host) :is(.Root__main-view, .main-view-panel, #main-vi
 }
 @media (prefers-reduced-motion: reduce) {
   .lyssna-wrapped-trigger, .lyssna-wrapped-trigger span { transition: none; }
+}
+
+/* Spotify can retain data-invisible after a hidden playlist becomes visible.
+   Keep populated stats in the flex row alongside the creator. */
+[data-testid="playlist-page"] .main-entityHeader-metaData
+  > [data-invisible]:has(> .main-entityHeader-metaDataTextSubdued:not(:empty)) {
+  position: relative;
 }

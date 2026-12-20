@@ -2,6 +2,7 @@ import { getSettings, hasLegacyLoader, hasStandaloneSpotifyPlus, SETTINGS_CHANGE
 import type { Host } from "../host";
 import { startProfileMenuController } from "./features/profileMenu";
 import { startPlaylistMenuController } from "./features/playlistMenu";
+import { startPlaylistFolderScans } from "./playlistFolders";
 import { startDisablePeekController } from "./features/disablePeek";
 import { startDevicePickerController } from "./features/devicePicker";
 import { startShareMenuController } from "./features/shareMenu";
@@ -38,7 +39,7 @@ export function externalEnhancementOwner() {
 }
 
 // Keep only one set of Spotify interface controllers for the life of the page.
-export function startEnhancements(host: Host) {
+export function startEnhancements(host: Host, removeRecording: (uri: string) => Promise<void>) {
   function activate() {
     if (runtime.__LYSSNA_REWRITE_ENHANCEMENTS__) return stop();
     if (externalEnhancementOwner()) return;
@@ -60,9 +61,9 @@ export function startEnhancements(host: Host) {
     window.addEventListener(SETTINGS_CHANGED_EVENT, syncVisibility);
     document.addEventListener("keydown", reloadSpotify);
     syncVisibility();
-    for (const start of [startProfileMenuController, startPlaylistMenuController, startDisablePeekController,
+    for (const start of [startProfileMenuController, startPlaylistMenuController, startPlaylistFolderScans, startDisablePeekController,
       () => startDevicePickerController(host), () => startShareMenuController(host), () => startDJPromptController(host),
-      () => startRandomPlaylistSort(host), () => startPlaylistListens(host), () => startRecordingExportMenu(host)]) {
+      () => startRandomPlaylistSort(host), () => startPlaylistListens(host), () => startRecordingExportMenu(host, removeRecording)]) {
       try { start(); } catch (error) { console.warn("[Lyssna Lyrics] Enhancement unavailable:", error); }
     }
   }

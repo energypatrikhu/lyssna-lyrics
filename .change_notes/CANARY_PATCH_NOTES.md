@@ -1,5 +1,114 @@
 # Lyssna Lyrics patch notes
 
+## v1.7.0-7ccfec3
+
+### ✨ Highlights
+
+- With **Animated artwork** selected, Canvas now shows more of the video and fades its top and side edges into the blurred background.
+
+## v1.7.0-b2891c5
+
+### ✨ Highlights
+
+- **Canvas in lyrics** now blends the video's colours into a soft blur behind the lyrics. Choose **Animated artwork** under **Background** to see it with Spotify Canvas or Apple Music animated artwork in the Canvas layout.
+
+## v1.7.0-3cc5005
+
+### ✨ Highlights
+
+- In **TTML Creator > Settings > Vocals**, adjust **Minimum lead share for primary artist**. When Spotify's first artist sings fewer than 40% of named lead lines by default, suggested Duet puts the most frequent lead on the main side. Background vocals do not count.
+- Set the slider to **0%** for the previous behavior. To update an existing draft, choose **Genius > Apply suggested Duet**.
+
+## v1.7.0-dc60088
+
+### ✨ Highlights
+
+- Instrumental countdown dots appear again before the first lyric when the intro lasts at least 2.5 seconds.
+
+## v1.7.0-dcc7ab4
+
+### ✨ Highlights
+
+- Turn on **Spotify Tweaks > Playlists > Reorder playlist columns** to drag headings when the Recorded column is visible. This is off by default.
+
+### 🛠️ Fixes
+
+- Reordered playlist headings and song details stay on one row.
+- Replaying a song can now repair multiple short recording gaps, including gaps more than 30 seconds from either end.
+
+## v1.7.0-8cd449c
+
+### ✨ Highlights
+
+- **Spotify Tweaks > Playlists** now scans your library for playlist folders at startup and every 6 hours. You can still choose **Scan library** to refresh them anytime.
+
+## v1.7.0-9580d13
+
+### ✨ Highlights
+
+- When recording controls are available, right-click a song and choose **Delete saved audio** to remove its partial and complete recordings from this device.
+
+### 🛠️ Fixes
+
+- Recordings stuck at 99% can now recover from short capture stalls when a previous recording or replay confirms the music is continuous.
+
+## v1.7.0-bc185ca
+
+### ✨ Highlights
+
+- Turn on **Effects > Space Gravity** to adjust maximum rotation and spin speed, or make words bounce off each other.
+- Enable **Current line only** to fade between sung lines with their backing vocals.
+
+## v1.7.0-dffaedd
+
+### ✨ Highlights
+
+- With **Recorded** enabled, drag playlist headings sideways to rearrange columns. Your order is saved on this device.
+
+## v1.7.0-aece094
+
+### 🛠️ Fixes
+
+- Playlist counts and durations stay clear of the owner's name and avatar.
+- Drag the divider beside **Recorded** to resize the column. Double-click to reset.
+
+## v1.7.0-4a88a39
+
+### 🛠️ Fixes
+
+- Short audio dropouts can now be flagged as missing so you can revisit them with **Skip to missing**.
+
+## v1.7.0-4204107
+
+### 🛠️ Fixes
+
+- Existing V2 recordings now have yellow progress rings. Percentage text stays neutral, including at 100%.
+
+## v1.7.0-3dce2a3
+
+### ✨ Highlights
+
+- Recording upgrades show **V3 / V2** percentages together. Green shows new progress and yellow shows remaining V2 coverage.
+
+## v1.7.0-3efc1a4
+
+### 🎤 Lyrics
+
+- **Sentence case** now preserves existing sentence casing and keeps words like "'til" and "'cause" lowercase mid-sentence.
+
+## v1.7.0-861d22f
+
+### ⚙️ Settings
+
+- Recording now uses **100% Spotify volume**. Confirm before each share and choose an output on supported desktops.
+- **Skip if V3 is 100%** lets older recordings upgrade. The previous copy stays available until V3 is complete.
+
+## v1.7.0-4024a12
+
+### ⚙️ Settings
+
+- On supported desktop clients, choose **Tools > Recording output** to use a specific device at 100% Spotify volume during recording. The default stays at 50% on your current output.
+
 ## v1.7.0-616b973
 
 ### ⚙️ Settings

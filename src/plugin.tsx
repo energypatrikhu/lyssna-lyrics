@@ -35,7 +35,7 @@ import {
 } from "./lyric-sources";
 import { LyricCredits } from "./credits";
 import { SongSheetScope } from "./song-sheet";
-import { CanvasArtwork, InstrumentalCanvasBackdrop, placeholderArtwork, SpotifyVisualiser, TrackArtwork, useCanvas } from "./spotify-artwork";
+import { CanvasArtwork, CanvasBackdrop, placeholderArtwork, SpotifyVisualiser, TrackArtwork, useCanvas } from "./spotify-artwork";
 import { SeasonalEffects } from "./seasonal-effects";
 import type { SongGimmicks } from "./lyssna-gimmicks";
 import { startLyssnaPresence } from "./lyssna-presence";
@@ -500,6 +500,10 @@ function TrackLyrics({ track, host, playing, settings, compact = false, view = w
           rainbow={settings.lyrics_rainbow}
           tuning={settings.lyrics_animator} visualiser={visualiser} onSeek={(ms) => seek(ms - (playing && settings.lyrics_seek_compensation ? 300 : 0))}
           wordDensity={settings.gravity_word_density}
+          maxRotation={settings.gravity_max_rotation}
+          rotationSpeed={settings.gravity_rotation_speed / 100}
+          bounceWords={settings.gravity_bounce}
+          currentLineOnly={settings.gravity_current_line}
           highlighter={settings.lyrics_highlighter ? markerColour(settings.lyrics_highlighter_color) : undefined}
           linkWidth={settings.gravity_links ? settings.gravity_link_width / 100 : 0}
           credits={<div className={upNext ? "lyric-credits-row" : undefined}>
@@ -740,7 +744,7 @@ function FullscreenControls({ host, capture, playing, settings, view, trackId, n
   const likeLabel = liked ? "Remove from Liked Songs" : "Save to Liked Songs";
   const [volume, setVolume] = useState(host.volume);
   const volumeLocked = useSyncExternalStore(capture.subscribe, () => !!capture.state().volumeLocked);
-  const displayedVolume = volumeLocked ? recordingVolume : volume;
+  const displayedVolume = volumeLocked ? host.lockedVolume() ?? recordingVolume : volume;
   const audible = useRef(volume || 0.5);
   const volumeWrite = useRef<{ timer?: number; level?: number; lastWrite: number }>({ lastWrite: -Infinity });
   function flushVolume() {
@@ -777,7 +781,7 @@ function FullscreenControls({ host, capture, playing, settings, view, trackId, n
   const volumeSlider = settings.fullscreen_volume !== "off" && (
     <div className={`lyrics-fullscreen-volume ${renderCover ? settings.fullscreen_volume : "below"}`}>
       <div className="lyrics-volume-pill" data-level={displayedVolume <= 0 ? "muted" : displayedVolume < 0.5 ? "low" : "high"}
-        data-recording-locked={volumeLocked || undefined} title={volumeLocked ? "Volume is locked at 50% while recording" : undefined}
+        data-recording-locked={volumeLocked || undefined} title={volumeLocked ? `Volume is locked at ${Math.round(displayedVolume * 100)}% while recording` : undefined}
         style={{ "--range": `${displayedVolume * 100}%` } as CSSProperties}>
         <span className="lyrics-volume-fill" aria-hidden="true" />
         <input aria-label="Volume" type="range" min={0} max={1} step={0.01} {...rangeFocus}
@@ -1399,6 +1403,8 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
     requestDisplayFullscreen(parent);
   }
 
+  const canvasBackdrop = displayedCanvas && !narrating &&
+    (background === "animated" || (instrumental && background === "static"));
   const hasAmbience = artwork && (background === "animated" || background === "static");
   const banner = background === "artist" && artistHeader?.uri === artistUri ? artistHeader?.url : undefined;
   const backgroundImage = background === "cover" || background === "artist" ? banner || artwork : undefined;
@@ -1499,11 +1505,11 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
     removeRecording: capture.recordings.remove,
   };
   return <>
-    {!showCreator && hasAmbience && (instrumentalCanvas && !narrating
-      ? <InstrumentalCanvasBackdrop video={canvasVideo} cover={artwork} brightness={settings.lyrics_background_brightness}
-        animate={background === "animated"} />
-      : <Ambience image={artwork} animate={playing && background === "animated"} reduceMotion={settings.reduce_motion}
-        brightness={settings.lyrics_background_brightness} followCanvas={canvas ? "window" : false}
+    {!showCreator && (canvasBackdrop
+      ? <CanvasBackdrop video={canvasVideo} cover={artwork} brightness={settings.lyrics_background_brightness}
+        animate={background === "animated" && !settings.reduce_motion} />
+      : hasAmbience && <Ambience image={artwork} animate={playing && background === "animated"} reduceMotion={settings.reduce_motion}
+        brightness={settings.lyrics_background_brightness}
         followMotion={background === "animated" && appleCover && motion.state === "ready"} />)}
     {!showCreator && backgroundImage && <img className="lyrics-background" src={backgroundImage}
       style={{ "--artwork-blur": `${settings.lyrics_background_blur}px` } as CSSProperties}
@@ -1522,6 +1528,7 @@ function LyricsView({ host, options, close, parent, view = window, fullscreenReq
       }} />
     </div>}
     {!showCreator && <section ref={lyricsPage} className={className} aria-label="Lyssna Lyrics" style={pageStyle}
+      data-ambient-canvas={canvasBackdrop && background === "animated" ? "" : undefined}
       data-rainbow-lyrics={rainbowMode(settings.lyrics_rainbow, settings.reduce_motion)}
       data-always-show={immersive && settings.fullscreen_always_show !== "none" ? settings.fullscreen_always_show : undefined}
       onClickCapture={resumeFullscreenOnClick}
@@ -2351,7 +2358,7 @@ function startPlugin(host: Host, options: BuildOptions) {
   try { if (localStorage.getItem(sidebarStorage["whats-new"]) === "1") openSidebar("whats-new", "restore"); }
   catch { /* Storage may be unavailable. */ }
   const stopReleaseNotices = startReleaseNotices(host, options, notifications);
-  const stopEnhancementStartup = startEnhancements(host);
+  const stopEnhancementStartup = startEnhancements(host, capture.recordings.remove);
   void recoverExports(host).catch(() => host.notifyError("Could not check interrupted exports."));
   const stopLocalPlaylistPlayback = startLocalPlaylistPlayback(host);
   const stopPerformanceAdviser = startPerformanceAdviser(host);
